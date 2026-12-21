@@ -20,6 +20,7 @@ Corre en el servidor como root:
                                   sincroniza la entrada y se actualiza solo
   servidor actualizar             busca ya una version nueva de este repo
   servidor comprobar              prueba que este codigo funciona (sin tocar nada)
+  servidor verificar URL [VER]    comprueba el estandar en una app (la que sea, donde sea)
 
 Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   servidor.env        configuracion (dominios, Keycloak, red...), la escribe instalar
@@ -60,6 +61,9 @@ CADA_ACTUALIZAR = 60               # segundos entre busquedas de version nueva
 CADA_DOMINIOS = 600                # cada cuanto se mira si los dominios propios siguen bien
 CARPETAS_FIJAS = ("marca", "js")   # carpetas del portal de antes que sirve la portada en su dominio
 ESPERA_SALUD = 300
+# el estandar: lo que el servidor comprueba en cada app que despliega (ver docs/ESTANDAR.md)
+ESTANDAR_MODOS = ("aviso", "bloqueo")
+CAMINO_SALUD = "api/health"
 
 RUTA = re.compile(r"^[a-z][a-z0-9-]{1,30}\Z")
 RESERVADAS = {"ajustes", "auth", "portada", "version", "no-disponible", "static", "salud"}
@@ -310,9 +314,14 @@ def validar_manifiesto(m: dict, repo: str = "") -> dict:
         raise Error("una app principal no se despliega: se despliegan sus subapps")
     if dentro:
         entrada = "servidor"   # la ruta de una subapp siempre la pone el servidor
+    estandar = str(m.get("estandar") or "aviso").strip()
+    if estandar not in ESTANDAR_MODOS:
+        raise Error(f"estandar no válido: '{estandar}' (aviso o bloqueo)")
     m2 = {"ruta": ruta, "nombre": nombre, "grupo": grupo, "contenedor": contenedor, "puerto": puerto,
           "prefijo": prefijo, "entrada": entrada, "version": version, "despliegue": desp,
           "keycloak": {"cliente": cliente} if cliente else {}}
+    if estandar != "aviso":
+        m2["estandar"] = estandar
     if principal:
         m2["principal"] = True
     if dentro:
@@ -817,6 +826,7 @@ def catalogo() -> dict:
         extra = {}
         if m["despliegue"]["tipo"] == "servidor":
             extra["versiones"] = {e: leer_env(_dir_app(ida, e) / ".env").get("VERSION", "") for e in ENTORNOS}
+            extra["estandar_estado"] = {e: leer_estandar(ida, e) for e in ENTORNOS}
         apps.append({**m, "id": ida, "dentro": m.get("dentro", ""), "principal": bool(m.get("principal")),
                      "repo": datos.get("repo", ""), "origen": datos.get("origen", ""), "dominio": datos.get("dominio", ""),
                      "grupos_extra": datos["grupos_extra"], "contenedores": {e: contenedor_en(datos, e) for e in ENTORNOS},
@@ -1576,6 +1586,143 @@ def app_responde(m: dict, ent: str, host: str = "", camino_app: str = "") -> boo
     return r.returncode == 0
 
 
+# ── el estandar: lo que toda app cumple ──────────────────────────────────────
+
+_ABSOLUTA = re.compile(rb"""(?:src|href)\s*=\s*["']/(?!/)""", re.I)
+
+
+def comprobar_estandar(pedir, camino_version: str = "version/", version: str = "") -> list[dict]:
+    """Comprueba en una app viva lo que exige el estandar. `pedir(camino)` devuelve
+    (estado, cabeceras con el nombre en minusculas, cuerpo en bytes) de un camino
+    relativo a la raiz de la app; estado 0 = no se pudo preguntar. Cada resultado:
+    {"clave", "ok": True/False/None (no se pudo comprobar), "detalle"}."""
+    res = []
+
+    def apunta(clave: str, ok, detalle: str = "") -> None:
+        res.append({"clave": clave, "ok": ok, "detalle": detalle})
+
+    def json_de(cuerpo: bytes):
+        try:
+            return json.loads(cuerpo.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    est, cab, cuerpo = pedir(camino_version)
+    datos = json_de(cuerpo) if est == 200 else None
+    if not est:
+        apunta("version", None, "no se pudo preguntar")
+    elif not isinstance(datos, dict) or not isinstance(datos.get("version"), str):
+        apunta("version", False, f"{camino_version} tiene que dar 200 y JSON con \"version\" (dio {est})")
+    elif version and datos["version"] != version:
+        apunta("version", False, f"dice {datos['version']} y se ha puesto {version}")
+    else:
+        apunta("version", True, datos["version"])
+    if est:
+        falta = [n for n, ok in (("X-Content-Type-Options: nosniff", cab.get("x-content-type-options", "").lower() == "nosniff"),
+                                 ("X-Frame-Options o frame-ancestors", bool(cab.get("x-frame-options"))
+                                  or "frame-ancestors" in cab.get("content-security-policy", ""))) if not ok]
+        apunta("cabeceras", not falta, "faltan: " + ", ".join(falta) if falta else "")
+    else:
+        apunta("cabeceras", None, "no se pudo preguntar")
+
+    est, _, cuerpo = pedir(CAMINO_SALUD)
+    datos = json_de(cuerpo) if est else None
+    if not est:
+        apunta("salud", None, "no se pudo preguntar")
+    elif est != 200 or not isinstance(datos, dict) or not isinstance(datos.get("ok"), bool):
+        apunta("salud", False, f"{CAMINO_SALUD} tiene que dar siempre 200 y JSON con \"ok\" (dio {est})")
+    else:
+        apunta("salud", datos["ok"], "" if datos["ok"] else "la app dice que algo no va: " +
+               ", ".join(f"{k}={v}" for k, v in datos.items() if k != "ok" and isinstance(v, (str, int)))[:200])
+
+    est, cab, cuerpo = pedir("")
+    if not est:
+        apunta("prefijo", None, "no se pudo abrir la portada")
+    elif est >= 400 and est not in (401, 403):
+        apunta("prefijo", False, f"la portada da {est}")
+    elif "html" in cab.get("content-type", "") and _ABSOLUTA.search(cuerpo):
+        apunta("prefijo", False, "la portada enlaza con rutas absolutas (/...): se rompen bajo /<ruta>/")
+    else:
+        apunta("prefijo", True)
+    return res
+
+
+def incumple(resultados: list[dict]) -> list[str]:
+    return [r["clave"] for r in resultados if r["ok"] is False]
+
+
+def _pedir_en_entrada(ent: str, host: str, base: str):
+    """pedir() para comprobar_estandar desde la entrada del entorno, como lo ve un usuario."""
+    def pedir(cam: str) -> tuple:
+        r = subprocess.run(["docker", "exec", f"entrada-{ent}", "wget", "-S", "-T", "5", "-O", "-",
+                            "--header", f"Host: {host}", f"http://127.0.0.1{base}/{cam}"],
+                           capture_output=True, timeout=30)
+        out = r.stdout if isinstance(r.stdout, bytes) else b""
+        err = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else ""
+        estado, cab = 0, {}
+        for linea in err.splitlines():
+            t = linea.strip()
+            mt = re.match(r"^(?:wget: server returned error: )?HTTP/[\d.]+ (\d{3})", t)
+            if mt:
+                estado, cab = int(mt.group(1)), {}   # tras una redireccion vale la ultima respuesta
+            elif ":" in t and estado and linea.startswith(" "):
+                k, v = t.split(":", 1)
+                cab[k.strip().lower()] = v.strip()
+        return estado, cab, out[:300_000]
+    return pedir
+
+
+def _pedir_url(base: str):
+    """pedir() para comprobar_estandar contra una URL (orden `servidor verificar`)."""
+    base = base.rstrip("/") + "/"
+
+    def pedir(cam: str) -> tuple:
+        req = urllib.request.Request(base + cam, headers={"User-Agent": "servidor-verificador"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - la URL la da quien lo ejecuta
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read(300_000)
+        except urllib.error.HTTPError as e:
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read(300_000)
+        except (urllib.error.URLError, OSError):
+            return 0, {}, b""
+    return pedir
+
+
+def modo_estandar(m: dict) -> str:
+    """bloqueo si lo pide la app o el servidor (ESTANDAR=bloqueo en servidor.env)."""
+    if m.get("estandar") == "bloqueo" or cfg().get("ESTANDAR") == "bloqueo":
+        return "bloqueo"
+    return "aviso"
+
+
+def guardar_estandar(d: Path, version: str, modo: str, resultados: list[dict]) -> None:
+    escribir(d / "estandar.json", json.dumps({"fecha": ahora(), "version": version, "modo": modo,
+                                              "cumple": not incumple(resultados), "comprobaciones": resultados},
+                                             ensure_ascii=False, indent=1) + "\n")
+
+
+def leer_estandar(ida: str, ent: str) -> dict:
+    try:
+        return json.loads((_dir_app(ida, ent) / "estandar.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def verificar(url: str, version: str = "", camino_version: str = "version/") -> int:
+    """`servidor verificar URL [VERSION]`: lo mismo que se comprueba al desplegar, contra
+    cualquier URL (una app en local, su CI...). Sale con 1 si incumple algo."""
+    res = comprobar_estandar(_pedir_url(url), camino_version, version)
+    for r in res:
+        marca = {True: "ok ", False: "MAL", None: " ? "}[r["ok"]]
+        print(f"[{marca}] {r['clave']}{': ' + r['detalle'] if r['detalle'] else ''}")
+    malas = incumple(res)
+    if not malas and res[0]["ok"] is None:
+        print(f"no se puede llegar a {url}")
+        return 2
+    print("cumple el estándar" if not malas else f"no cumple: {', '.join(malas)}")
+    return 1 if malas else 0
+
+
 def version_anterior(hist: Path, actual: str) -> str:
     """La ultima desplegada con exito que no sea la actual ni una de la que ya se volvio atras."""
     orden, mala = [], set()
@@ -1647,6 +1794,15 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
     t = 0
     while t < ESPERA_SALUD:
         if app_responde(m, ent, host, cam):
+            modo = modo_estandar(m)
+            resultados = comprobar_estandar(_pedir_en_entrada(ent, host or dominio(c, ent) or "localhost", cam),
+                                            m["version"] or "version/", version)
+            guardar_estandar(d, version, modo, resultados)
+            malas = incumple(resultados)
+            if malas:
+                log(f"{ruta} {ent}: {version} no cumple el estándar ({', '.join(malas)}; modo {modo})")
+            if malas and modo == "bloqueo":
+                break
             with hist.open("a") as h:
                 h.write(f"{ahora()}\t{version}\tok\t{origen}\n")
             log(f"{ruta} {ent} ya está en {version}")
@@ -1658,11 +1814,15 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
         t += 5
     with hist.open("a") as h:
         h.write(f"{ahora()}\t{version}\tfallo\t{origen}\n")
+    motivo = "no responde"
+    est = leer_estandar(ida, ent)
+    if est.get("version") == version and not est.get("cumple", True):
+        motivo = "no cumple el estándar (" + ", ".join(incumple(est.get("comprobaciones", []))) + ")"
     if actual and actual != version:
         poner_env(d / ".env", {"VERSION": actual})
         _dca(ruta, ent, "up", "-d", "--remove-orphans")
-        raise Error(f"la versión {version} de {ruta} no responde: sigue {actual}")
-    raise Error(f"la versión {version} de {ruta} no responde")
+        raise Error(f"la versión {version} de {ruta} {motivo}: sigue {actual}")
+    raise Error(f"la versión {version} de {ruta} {motivo}")
 
 
 # ── lo que pide el panel ─────────────────────────────────────────────────────
@@ -2651,6 +2811,8 @@ def main(argv: list[str]) -> None:
             comprobar()
         elif orden == "estado":
             estado()
+        elif orden == "verificar" and resto:
+            sys.exit(verificar(resto[0], resto[1] if len(resto) > 1 else ""))
         elif orden == "peticiones":
             print(procesar_peticiones())
         else:
