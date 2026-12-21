@@ -916,3 +916,84 @@ class SoloIt(Base):
                      {"dominio": "n8n.ejemplo.com", "abiertas": "a b) { }"}):
             with self.assertRaises(S.Error):
                 S._acc_solo_it({"activo": "si", **malo})
+
+
+def _app_que_responde(version="sha-abc1234", salud=True, cabeceras=True, portada=b"<script src='./a.js'>"):
+    """pedir() de una app de mentira para comprobar_estandar."""
+    seg = {"x-content-type-options": "nosniff", "x-frame-options": "DENY"} if cabeceras else {}
+
+    def pedir(cam):
+        if cam == "version/":
+            return 200, {**seg, "content-type": "application/json"}, json.dumps({"version": version}).encode()
+        if cam == "api/health":
+            return 200, {"content-type": "application/json"}, json.dumps({"ok": salud, "base_de_datos": "ok"}).encode()
+        if cam == "":
+            return 200, {"content-type": "text/html"}, portada
+        return 404, {}, b""
+    return pedir
+
+
+class Estandar(Base):
+    def test_una_app_que_cumple(self):
+        res = S.comprobar_estandar(_app_que_responde(), "version/", "sha-abc1234")
+        self.assertEqual(S.incumple(res), [])
+        self.assertEqual([r["clave"] for r in res], ["version", "cabeceras", "salud", "prefijo"])
+
+    def test_lo_que_incumple_se_nombra(self):
+        res = S.comprobar_estandar(_app_que_responde(version="sha-otra", salud=False, cabeceras=False,
+                                                     portada=b'<link href="/static/a.css">'), "version/", "sha-abc1234")
+        self.assertEqual(S.incumple(res), ["version", "cabeceras", "salud", "prefijo"])
+
+    def test_sin_salud_ni_json(self):
+        def pedir(cam):
+            return (200, {}, b"no es json") if cam == "version/" else (404, {}, b"")
+        self.assertEqual(S.incumple(S.comprobar_estandar(pedir)), ["version", "cabeceras", "salud", "prefijo"])
+
+    def test_la_portada_puede_pedir_login_y_enlaces_externos_valen(self):
+        res = S.comprobar_estandar(_app_que_responde(portada=b'<a href="//cdn.ejemplo.com/x">'))
+        self.assertEqual(S.incumple(res), [])
+
+    def test_si_no_se_puede_preguntar_no_cuenta_como_incumplir(self):
+        res = S.comprobar_estandar(lambda cam: (0, {}, b""))
+        self.assertEqual(S.incumple(res), [])
+        self.assertTrue(all(r["ok"] is None for r in res))
+
+    def test_modo_del_manifiesto(self):
+        self.assertNotIn("estandar", S.validar_manifiesto({"ruta": "x1", "nombre": "X", "grupo": "X"}))
+        m = S.validar_manifiesto({"ruta": "x1", "nombre": "X", "grupo": "X", "estandar": "bloqueo"})
+        self.assertEqual(S.modo_estandar(m), "bloqueo")
+        with self.assertRaises(S.Error):
+            S.validar_manifiesto({"ruta": "x1", "nombre": "X", "grupo": "X", "estandar": "a veces"})
+
+    def test_el_servidor_puede_exigirlo_a_todas(self):
+        with open(self.dir / "servidor.env", "a") as f:
+            f.write("ESTANDAR=bloqueo\n")
+        self.assertEqual(S.modo_estandar({"ruta": "x1"}), "bloqueo")
+
+    def _desplegar(self, pedir, version="sha-abc1234"):
+        ok = mock.Mock(returncode=0)
+        (self.dir / "secretos").mkdir(exist_ok=True)
+        S.poner_env(self.dir / "secretos" / "inventario-pro.env", {"KEYCLOAK_CLIENT_SECRET": "s"})
+        with mock.patch.object(S, "log"), mock.patch.object(S.subprocess, "run", return_value=ok), \
+                mock.patch.object(S, "_dca") as dca, mock.patch.object(S, "app_responde", return_value=True), \
+                mock.patch.object(S, "_compose_app"), mock.patch.object(S, "_pedir_en_entrada", return_value=pedir):
+            S.desplegar_app("inventario", "pro", version)
+        return dca
+
+    def test_en_modo_aviso_despliega_y_lo_apunta(self):
+        self.alta()
+        self._desplegar(_app_que_responde(cabeceras=False))
+        est = S.leer_estandar("inventario", "pro")
+        self.assertEqual((est["cumple"], est["modo"]), (False, "aviso"))
+        self.assertIn("ok", (self.dir / "apps" / "inventario" / "pro" / "historial.log").read_text())
+        self.assertEqual(S.catalogo()["apps"][0]["estandar_estado"]["pro"]["cumple"], False)
+
+    def test_en_modo_bloqueo_vuelve_a_la_version_de_antes(self):
+        self.alta(estandar="bloqueo")
+        self._desplegar(_app_que_responde(version="sha-1111111"), "sha-1111111")
+        with self.assertRaises(S.Error) as e:
+            self._desplegar(_app_que_responde(version="sha-2222222", salud=False), "sha-2222222")
+        self.assertIn("no cumple el estándar (salud)", str(e.exception))
+        self.assertIn("sha-1111111", str(e.exception))
+        env = S.leer_env(self.dir / "apps" / "inventario" / "pro" / ".env")
+        self.assertEqual(env["VERSION"], "sha-1111111")

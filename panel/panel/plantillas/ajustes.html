@@ -208,6 +208,12 @@
       <div class="entorno">
         <h3>{{ nombres[e.nombre] }} <span class="punto {{ 'ok' if e.ok else 'mal' }}" title="{{ e.detalle or 'responde' }}"></span></h3>
         <div class="version">{{ e.version or "—" }}</div>
+        {% if e.estandar and e.estandar.version == e.version %}
+        {% set malas = e.estandar.comprobaciones | selectattr("ok", "sameas", false) | list %}
+        <div class="texto" title="{% for r in e.estandar.comprobaciones %}{{ r.clave }}: {{ 'bien' if r.ok else ('mal' if r.ok == false else 'sin comprobar') }}{% if r.detalle %} ({{ r.detalle }}){% endif %}&#10;{% endfor %}">
+          {% if malas %}⚠ No cumple el estándar: {{ malas | map(attribute="clave") | join(", ") }}{% if e.estandar.modo == "aviso" %} (solo aviso){% endif %}{% else %}✓ Cumple el estándar{% endif %}
+        </div>
+        {% endif %}
         <div class="texto">{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener">{{ e.url.split('//')[-1] }}</a>{% endif %}{% if e.detalle %} · {{ e.detalle }}{% endif %}</div>
         {% if t.alta and d.tipo in ("workflow", "servidor") %}
         <form class="fila" method="post" action="/ajustes/poner/"><input type="hidden" name="csrf" value="{{ csrf }}">

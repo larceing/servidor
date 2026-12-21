@@ -31,6 +31,9 @@ Antes de empezar, decide dos cosas:
 - **Login con Keycloak** (realm `general`, flujo Authorization Code): entra quien esté
   en el grupo de su entorno (p. ej. `/DEV/SPSIL/Tareas` o subgrupos) y quien esté en
   `/IT`; administra `…/Admin` e `/IT`.
+- **El estándar** ([ESTANDAR.md](ESTANDAR.md)): `version/` con la versión, `api/health`
+  siempre 200 con `{"ok": ...}`, cabeceras de seguridad y rutas relativas. El servidor lo
+  comprueba en cada despliegue; pruébalo antes con `servidor.py verificar <url>`.
 - **Imagen en GitHub Container Registry** con etiqueta por versión: `sha-xxxxxxx` en
   cada push a `main`, `vX.Y.Z` en cada release.
 
