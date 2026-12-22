@@ -329,7 +329,7 @@ def portada(request: Request):
     ent = entorno_de(request)
     it = es_it(request)
     host = request.headers.get("host", "").split(":")[0].lower()
-    todas = catalogo().get("entradas", {}).get(ent, [])
+    todas = [a for a in catalogo().get("entradas", {}).get(ent, []) if not a.get("oculta")]
     mios = grupos(request)
     if p:
         apps = [a for a in todas if a.get("dentro") == p["ruta"] and puede_ver(a.get("grupos") or a.get("grupo", ""), mios, it)]
@@ -830,6 +830,17 @@ async def grupo(request: Request):
         datos["grupos_extra"] = str(form.get("grupos_extra", ""))
     pedir(request, "grupo", datos)
     avisar(request, "bien", "Pedido: cambiar quién la ve en la portada.")
+    return _volver()
+
+
+@app.post("/ajustes/apps/ocultar/")
+async def ocultar(request: Request):
+    """En qué portadas sale; no cambia quién puede abrirla ni su dirección."""
+    form = await _form(request)
+    if form is None:
+        return Response(status_code=403)
+    pedir(request, "ocultar", {"id": _id(form), "ocultas": [e for e in ENTORNOS if form.get(f"ver_{e}") != "si"]})
+    avisar(request, "bien", "Pedido: cambiar en qué portadas sale.")
     return _volver()
 
 

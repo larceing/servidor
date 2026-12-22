@@ -60,6 +60,10 @@ En la caja del producto → *Más: su dominio, su portada*:
 comprueba DNS, proxy, certificado y respuesta, y Ajustes lo enseña. **Quitar su
 dominio** lo devuelve a donde iba antes (el DNS no se toca).
 
+**Una de cada en la portada.** Mientras conviven la vieja y la nueva de una app, en la
+app → *Más* → **Sale en la portada de** se quita una. Su dirección sigue funcionando. La
+que aún no tiene ninguna versión en un entorno no sale en su portada.
+
 **Sus ajustes.** El botón Ajustes de su portada lleva a los suyos
 (`spsil.<dominio>/ajustes/`; sin dominio, `pro.<dominio>/ajustes/de/spsil/`): cómo están
 sus apps y los colores de su marca, solo para IT. Los Ajustes del servidor y su API no

@@ -347,10 +347,12 @@ def nombre_de(plantilla: str, ruta: str, ent: str) -> str:
 #   dominio        PRO en su dominio (una app suelta o una principal con sus subapps)
 #   contenedores   {entorno: contenedor} si en un entorno se llama distinto (lo que ya habia)
 #   grupos_extra   mas grupos que la ven (sin /DEV/ ni /PRO/)
+#   ocultas        [entorno] donde no sale en la portada (su direccion sigue funcionando)
 #   tema, logo     (principal) tema de Keycloak y logo de su portada en su dominio
 #   redirigir      (principal) {ruta: destino} rutas viejas de su dominio
 #   npm_antes      (principal) a donde iba su dominio antes (para volver atras)
-CONSERVAR = ("dominio", "contenedores", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes")
+CONSERVAR = ("dominio", "contenedores", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
+             "ocultas")
 
 
 def id_app(m: dict) -> str:
@@ -364,6 +366,8 @@ def _limpiar_extra(datos: dict) -> dict:
     datos["contenedores"] = {e: v for e, v in cont.items() if e in ENTORNOS and isinstance(v, str) and CONTENEDOR.match(v)}
     ge = datos.get("grupos_extra") if isinstance(datos.get("grupos_extra"), list) else []
     datos["grupos_extra"] = [g for g in ge if isinstance(g, str) and GRUPO.match(g)][:8]
+    oc = datos.get("ocultas") if isinstance(datos.get("ocultas"), list) else []
+    datos["ocultas"] = [e for e in ENTORNOS if e in oc]
     red = datos.get("redirigir") if isinstance(datos.get("redirigir"), dict) else {}
     datos["redirigir"] = {r: d for r, d in red.items() if RUTA.match(str(r)) and r not in ("ajustes", "portada")
                           and isinstance(d, str) and DESTINO.match(d)}
@@ -790,6 +794,11 @@ networks:
 
 # ── catalogo para el panel ───────────────────────────────────────────────────
 
+def sin_version(ida: str, m: dict, ent: str) -> bool:
+    """La despliega el servidor y en ese entorno aun no se ha puesto ninguna version: no hay nada que abrir."""
+    return m["despliegue"]["tipo"] == "servidor" and not leer_env(_dir_app(ida, ent) / ".env").get("VERSION", "")
+
+
 def catalogo() -> dict:
     c = cfg()
     reg = registro()
@@ -807,7 +816,8 @@ def catalogo() -> dict:
             lista.append({"ruta": m["ruta"], "id": ida, "nombre": m["nombre"], "salud": m["version"] or "version/",
                           "grupo": gs[0] if gs else "", "grupos": gs, "camino": camino(reg, datos, ent) + "/",
                           "host": dom or dominio(c, ent), "dentro": m.get("dentro", ""),
-                          "principal": bool(m.get("principal")), "icono": m.get("icono", "")})
+                          "principal": bool(m.get("principal")), "icono": m.get("icono", ""),
+                          "oculta": ent in datos["ocultas"] or sin_version(ida, m, ent)})
             vistas.add(m["ruta"])
         for ruta, a in legado_ent.items():
             if ruta in vistas:
@@ -831,7 +841,7 @@ def catalogo() -> dict:
             extra["estandar_estado"] = {e: leer_estandar(ida, e) for e in ENTORNOS}
         apps.append({**m, "id": ida, "dentro": m.get("dentro", ""), "principal": bool(m.get("principal")),
                      "repo": datos.get("repo", ""), "origen": datos.get("origen", ""), "dominio": datos.get("dominio", ""),
-                     "grupos_extra": datos["grupos_extra"], "contenedores": {e: contenedor_en(datos, e) for e in ENTORNOS},
+                     "grupos_extra": datos["grupos_extra"], "ocultas": datos["ocultas"], "contenedores": {e: contenedor_en(datos, e) for e in ENTORNOS},
                      "tema": datos.get("tema", ""), "logo": datos.get("logo", ""),
                      "color": datos.get("color", ""), "color_cabecera": datos.get("color_cabecera", ""), "redirigir": datos.get("redirigir", {}),
                      "donde": {e: {"host": en_su_dominio(reg, datos, e) or dominio(c, e), "camino": camino(reg, datos, e) + "/"}
@@ -1958,6 +1968,21 @@ def _acc_grupo(d: dict) -> None:
     aplicar_todo()
 
 
+def _acc_ocultar(d: dict) -> None:
+    """En que entornos no sale en la portada. Solo eso: su direccion, sus grupos y su contenedor siguen igual."""
+    ida = _id_de(d)
+    reg = registro()
+    if ida not in reg or reg[ida]["manifiesto"].get("principal"):
+        raise Error("esa app no está dada de alta")
+    pedidas = d.get("ocultas")
+    if not isinstance(pedidas, list) or any(e not in ENTORNOS for e in pedidas):
+        raise Error("entornos no válidos")
+    datos = reg[ida]
+    guardar_registro(datos["manifiesto"], datos.get("repo", ""), datos.get("origen", "panel"), ocultas=pedidas)
+    log(f"{ida}: " + (f"fuera de la portada de {', '.join(e.upper() for e in pedidas)}" if pedidas else "sale en las portadas"))
+    aplicar_todo()
+
+
 def _acc_principal(d: dict) -> None:
     """Crea (o renombra) una app principal: agrupa subapps bajo /<ruta>/."""
     m = validar_manifiesto({"ruta": d.get("ruta", ""), "nombre": d.get("nombre") or "", "grupo": d.get("grupo") or "",
@@ -2254,7 +2279,7 @@ def _acc_npm(d: dict) -> None:
     log("acceso a Nginx Proxy Manager guardado")
 
 
-ACCIONES = {"registrar": _acc_registrar, "quitar": _acc_quitar, "grupo": _acc_grupo,
+ACCIONES = {"registrar": _acc_registrar, "quitar": _acc_quitar, "grupo": _acc_grupo, "ocultar": _acc_ocultar,
             "desplegar": _acc_desplegar, "dominio": _acc_dominio, "npm": _acc_npm,
             "principal": _acc_principal, "principal_ajustes": _acc_principal_ajustes,
             "sincronizar": _acc_sincronizar, "quitar_dominio": _acc_quitar_dominio, "cloudflare": _acc_cloudflare,

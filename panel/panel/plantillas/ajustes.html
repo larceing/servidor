@@ -169,7 +169,7 @@
     </form>
     {% endif %}
     <details>
-      <summary>Más: quién la ve, dominio propio{% if t.ejecuciones %}, últimas ejecuciones{% endif %}</summary>
+      <summary>Más: quién la ve, dónde sale, dominio propio{% if t.ejecuciones %}, últimas ejecuciones{% endif %}</summary>
       <div class="mas">
         <form method="post" action="/ajustes/apps/grupo/"><input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="id" value="{{ t.id }}">
@@ -178,6 +178,15 @@
           <button class="b2 pq" type="submit">Guardar grupos</button>
           <div class="texto">Igual en todo el servidor: lo ven /DEV/…{% if t.dentro %}/&lt;principal&gt;{% endif %}/grupo en DEV y /PRO/… en PRO (y sus subgrupos). Si no existen, se crean (con Admin).</div>
         </form>
+        {% if t.alta %}
+        <form method="post" action="/ajustes/apps/ocultar/"><input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="id" value="{{ t.id }}">
+          <div class="grupo-campo"><b>Sale en la portada de</b>
+            {% for e in ("dev", "pro") %}<label class="marcar"><input type="checkbox" name="ver_{{ e }}" value="si"{% if e not in (t.ocultas or []) %} checked{% endif %}> {{ nombres[e] }}</label>{% endfor %}</div>
+          <button class="b2 pq" type="submit">Guardar</button>
+          <div class="texto">Si no sale, su dirección sigue funcionando. Sin ninguna versión puesta no sale nunca.</div>
+        </form>
+        {% endif %}
         {% if t.alta and not t.dentro and not t.dominio %}
         <form method="post" action="/ajustes/apps/dominio/"><input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="id" value="{{ t.id }}">
