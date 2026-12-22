@@ -555,6 +555,20 @@ class Principal(Base):
         a = next(x for x in S.catalogo()["apps"] if x["id"] == "spsil")
         self.assertEqual((a["tema"], a["logo"], a["redirigir"]), ("spsil", "spsil-logo.webp", {"stock": "/paginas/"}))
 
+    def test_los_colores_de_su_marca(self):
+        def guardado():
+            return next((x["color"], x["color_cabecera"]) for x in S.catalogo()["apps"] if x["id"] == "spsil")
+        self.poner_dominio()
+        with mock.patch.object(S, "aplicar_todo"), mock.patch.object(S, "sincronizar_dominio"):
+            S._acc_principal_ajustes({"id": "spsil", "color": "#F7C600", "color_cabecera": "#1a1a1a"})
+            self.assertEqual(guardado(), ("#F7C600", "#1a1a1a"))
+            S._acc_principal_ajustes({"id": "spsil"})   # sin mandarlos, se quedan
+            self.assertEqual(guardado(), ("#F7C600", "#1a1a1a"))
+            with self.assertRaises(S.Error):
+                S._acc_principal_ajustes({"id": "spsil", "color": "red;}"})
+            S._acc_principal_ajustes({"id": "spsil", "color": "", "color_cabecera": ""})
+            self.assertEqual(guardado(), ("", ""))
+
     def test_cloudflare_crea_el_registro_y_no_pisa_otro(self):
         llamadas = []
 

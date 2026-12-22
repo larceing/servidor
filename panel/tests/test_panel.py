@@ -373,7 +373,6 @@ class Principal(unittest.TestCase):
         r = cliente_spsil("susana", ["/PRO/SPSIL/Tareas"]).get("/portada/")
         self.assertIn("Tareas SPSIL", r.text)
         self.assertIn('href="/tareas/"', r.text)
-        self.assertIn('src="/spsil-logo.webp"', r.text)
         self.assertNotIn("Inventario", r.text)
         self.assertNotIn(">Tareas<", r.text)
         r = cliente_spsil("ana", ["/PRO/Tareas"]).get("/portada/")   # lo vuestro no da SPSIL
@@ -386,11 +385,48 @@ class Principal(unittest.TestCase):
         self.assertNotIn("Tareas SPSIL", r.text)
         r = c.get("/portada/", headers={"X-Principal": "spsil"})
         self.assertIn('href="/spsil/tareas/"', r.text)
-        self.assertIn('class="volver" href="/"', r.text)   # y de vuelta a la portada de DEV
+        self.assertIn('volver" href="/"', r.text)   # y de vuelta a la portada de DEV
 
     def test_en_su_dominio_no_hay_portada_a_la_que_volver(self):
         r = cliente_spsil("susana", ["/PRO/SPSIL/Tareas"]).get("/portada/")
-        self.assertNotIn('class="volver"', r.text)
+        self.assertNotIn('volver" href="/"', r.text)
+
+    def test_la_misma_portada_con_la_marca_del_cliente(self):
+        cat = json.loads(json.dumps(CON_SPSIL))
+        app = next(a for a in cat["apps"] if a.get("principal"))
+        app.update(color="#F7C600", color_cabecera="#1A1A1A", logo="logo-marca.webp")
+        poner_catalogo(cat)
+        ver = lambda: cliente("ana", ["/DEV/SPSIL/Tareas"], entorno="dev").get("/portada/", headers={"X-Principal": "spsil"}).text  # noqa: E731
+        self.assertIn("--primario:#F7C600;--sobre-primario:#1a1a1a", ver())
+        self.assertIn("--cab:#1A1A1A;--sobre-cab:#fff", ver())
+        self.assertNotIn("logo-marca.webp", ver())   # aún no está en el servidor
+        f = Path(TMP, "estado", "estaticos", "spsil", "logo-marca.webp")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+        self.addCleanup(f.unlink)
+        self.assertIn('src="/ajustes/estaticos/spsil/logo-marca.webp"', ver())
+        app["color"] = "red;}"   # tocado a mano: se usa el nuestro
+        poner_catalogo(cat)
+        self.assertIn("--primario:#1D4F7A;--sobre-primario:#fff", ver())
+
+    def test_ajustes_va_por_partes_y_con_el_mismo_menu(self):
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            r = cliente("henry", ["/IT"]).get("/ajustes/")
+        for parte in ("aplicaciones", "anadir", "conexiones", "api", "actividad"):
+            self.assertEqual(r.text.count(f'<section class="parte" id="{parte}">'), 1)
+            self.assertIn(f'<a href="#{parte}">', r.text)
+        self.assertIn('class="informacion"', r.text)
+        self.assertNotIn("fonts.googleapis", r.text)
+        r = cliente("ana", ["/PRO/Tareas"]).get("/ajustes/")
+        self.assertEqual(r.status_code, 403)
+        self.assertNotIn('class="parte"', r.text)
+
+    def test_dos_apps_con_el_mismo_nombre_ensenan_su_ruta(self):
+        cat = json.loads(json.dumps(CATALOGO))
+        cat["entradas"]["dev"][1]["nombre"] = cat["entradas"]["dev"][0]["nombre"]
+        poner_catalogo(cat)
+        r = cliente("henry", ["/IT"], entorno="dev").get("/portada/")
+        self.assertEqual(r.text.count("<small>/"), 2)
 
     def test_ajustes_la_agrupa_con_su_dominio(self):
         with mock.patch.object(panel, "version_en", sin_versiones):

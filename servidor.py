@@ -350,7 +350,7 @@ def nombre_de(plantilla: str, ruta: str, ent: str) -> str:
 #   tema, logo     (principal) tema de Keycloak y logo de su portada en su dominio
 #   redirigir      (principal) {ruta: destino} rutas viejas de su dominio
 #   npm_antes      (principal) a donde iba su dominio antes (para volver atras)
-CONSERVAR = ("dominio", "contenedores", "grupos_extra", "tema", "logo", "redirigir", "npm_antes")
+CONSERVAR = ("dominio", "contenedores", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes")
 
 
 def id_app(m: dict) -> str:
@@ -370,6 +370,8 @@ def _limpiar_extra(datos: dict) -> dict:
     datos["dominio"] = datos.get("dominio") if isinstance(datos.get("dominio"), str) and DOMINIO.match(datos.get("dominio") or "") else ""
     datos["tema"] = datos.get("tema") if isinstance(datos.get("tema"), str) and CONTENEDOR.match(datos.get("tema") or "") else ""
     datos["logo"] = datos.get("logo") if isinstance(datos.get("logo"), str) and ESTATICO.match(datos.get("logo") or "") else ""
+    for k in ("color", "color_cabecera"):
+        datos[k] = datos[k] if isinstance(datos.get(k), str) and COLOR.match(datos[k]) else ""
     return datos
 
 
@@ -830,7 +832,8 @@ def catalogo() -> dict:
         apps.append({**m, "id": ida, "dentro": m.get("dentro", ""), "principal": bool(m.get("principal")),
                      "repo": datos.get("repo", ""), "origen": datos.get("origen", ""), "dominio": datos.get("dominio", ""),
                      "grupos_extra": datos["grupos_extra"], "contenedores": {e: contenedor_en(datos, e) for e in ENTORNOS},
-                     "tema": datos.get("tema", ""), "logo": datos.get("logo", ""), "redirigir": datos.get("redirigir", {}),
+                     "tema": datos.get("tema", ""), "logo": datos.get("logo", ""),
+                     "color": datos.get("color", ""), "color_cabecera": datos.get("color_cabecera", ""), "redirigir": datos.get("redirigir", {}),
                      "donde": {e: {"host": en_su_dominio(reg, datos, e) or dominio(c, e), "camino": camino(reg, datos, e) + "/"}
                                for e in ENTORNOS},
                      "estado_dominio": leer_estado_dominio(ida) if datos.get("dominio") else {}, **extra})
@@ -2205,7 +2208,7 @@ def copiar_estaticos(ruta: str, contenedor: str) -> None:
 
 
 def _acc_principal_ajustes(d: dict) -> None:
-    """Tema del login, logo y rutas viejas de la portada de una principal en su dominio."""
+    """La marca de una principal (logo y colores de su portada), el tema de su login y sus rutas viejas."""
     ida = _id_de(d)
     reg = registro()
     if not reg.get(ida, {}).get("manifiesto", {}).get("principal"):
@@ -2216,6 +2219,10 @@ def _acc_principal_ajustes(d: dict) -> None:
         raise Error("tema no válido")
     if logo and not ESTATICO.match(logo):
         raise Error("logo no válido (p. ej. logo.webp)")
+    # quien no manda los colores (una petición de antes) no los borra
+    colores = {k: str(d[k]).strip() for k in ("color", "color_cabecera") if k in d}
+    if any(v and not COLOR.match(v) for v in colores.values()):
+        raise Error("color no válido (p. ej. #1D4F7A)")
     red = {}
     for par in str(d.get("redirigir", "")).replace(",", " ").split():
         r, _, dest = par.partition(">")
@@ -2223,7 +2230,7 @@ def _acc_principal_ajustes(d: dict) -> None:
             raise Error(f"redirección no válida: '{par}' (ruta>/destino/ o ruta>https://...)")
         red[r] = dest
     datos = reg[ida]
-    guardar_registro(datos["manifiesto"], datos.get("repo", ""), datos.get("origen", "panel"), tema=tema, logo=logo, redirigir=red)
+    guardar_registro(datos["manifiesto"], datos.get("repo", ""), datos.get("origen", "panel"), tema=tema, logo=logo, redirigir=red, **colores)
     log(f"{ida}: guardado (tema {tema or 'keycloak'}, logo {logo or 'ninguno'}, {len(red)} rutas viejas)")
     aplicar_todo()
     if datos.get("dominio"):

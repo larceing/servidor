@@ -1,0 +1,35 @@
+{# La persona y su menú: Aplicaciones, Ajustes (IT), Información y, lo último, Salir. Igual en todas las pantallas. #}
+{% macro cuadricula() %}<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4zM4 10h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4zM4 16h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4z"/></svg>{% endmacro %}
+
+{% macro aplicaciones(volver) %}{% if volver %}<a class="boton volver" href="{{ volver }}" aria-label="Aplicaciones">{{ cuadricula() }}<span>Aplicaciones</span></a>{% endif %}{% endmacro %}
+
+{% macro persona(usuario, volver="", ajustes="", detalle="") %}<div class="sesion">
+    <button type="button" class="persona" aria-haspopup="true" aria-expanded="false" aria-label="Cuenta de {{ usuario }}"><span class="ini" aria-hidden="true">{{ (usuario or "?")[:1] }}</span><span class="largo">{{ usuario }}{% if detalle %}<small>{{ detalle }}</small>{% endif %}</span></button>
+    <div class="menu" hidden>
+      <div class="quien">{{ usuario }}</div>
+      {% if volver %}<a href="{{ volver }}">Aplicaciones</a>{% endif %}
+      {% if ajustes %}<a href="{{ ajustes }}">Ajustes</a>{% endif %}
+      <button type="button" class="informacion">Información</button>
+      <hr>
+      <a class="salir" href="/ajustes/salir">Salir</a>
+    </div>
+  </div>{% endmacro %}
+
+{% macro informacion(titulo, version, entorno, usuario, it) %}<dialog id="acerca" aria-labelledby="acerca-t"><h2 id="acerca-t">{{ titulo }}</h2>
+  <dl><dt>Versión</dt><dd>{{ version }}</dd><dt>Entorno</dt><dd>{{ entorno|upper }}</dd><dt>Persona</dt><dd>{{ usuario }}</dd><dt>Permiso</dt><dd>{{ "Administrador" if it else "Usuario" }}</dd></dl>
+  <form method="dialog"><button class="cerrar">Cerrar</button></form>
+</dialog>
+<script>
+(function () {
+  function abrir(s, si) { s.querySelector(".menu").hidden = !si; s.querySelector(".persona").setAttribute("aria-expanded", String(si)); }
+  var todas = document.querySelectorAll(".sesion");
+  todas.forEach(function (s) {
+    s.querySelector(".persona").addEventListener("click", function () { abrir(s, s.querySelector(".menu").hidden); });
+    s.querySelector(".informacion").addEventListener("click", function () { abrir(s, false); document.getElementById("acerca").showModal(); });
+  });
+  document.addEventListener("click", function (e) { todas.forEach(function (s) { if (!s.contains(e.target)) abrir(s, false); }); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") todas.forEach(function (s) { if (!s.querySelector(".menu").hidden) { abrir(s, false); s.querySelector(".persona").focus(); } });
+  });
+})();
+</script>{% endmacro %}
