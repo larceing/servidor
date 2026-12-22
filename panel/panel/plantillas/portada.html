@@ -4,40 +4,13 @@
 {%- set COLORES = {"sindri": "#1D4F7A", "brook": "#B5486B", "soporte": "#9A520C", "odin": "#9A520C", "tareas": "#6A4BC4",
                    "aris": "#6A4BC4", "mail": "#0E7C6B", "report-server": "#2F6FB0", "demos": "#4B5563", "web": "#15202B"} -%}
 {%- set RESTO = ["#1D4F7A", "#0E7C6B", "#6A4BC4", "#B5486B", "#2F6FB0", "#9A520C"] -%}
-{%- set CUADRICULA -%}<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4zM4 10h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4zM4 16h4v4H4zm6 0h4v4h-4zm6 0h4v4h-4z"/></svg>{%- endset -%}
-{%- set sesion_ini = usuario[:1] -%}
+{%- import "_persona.html" as comun -%}
 <html lang="es">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ titulo }}{% if not propio %} · {{ entorno|upper }}{% endif %}</title>
 <style>
-:root{--fondo:#f4f6f8;--tarjeta:#fff;--texto:#1b2430;--suave:#5a6675;--borde:#dde3ea;--hover:#eef2f6;
-  --primario:{{ marca.color }};--sobre-primario:{{ marca.sobre_color }};--ok:#1e8a63;--mal:#8d9199;
-  --cab:{{ marca.cabecera or "#fff" }};--sobre-cab:{{ marca.sobre_cabecera or "#1b2430" }}}
-@media (prefers-color-scheme:dark){:root{--fondo:#111418;--tarjeta:#1a1f26;--texto:#e4e8ee;--suave:#a9b4c0;--borde:#2f3742;--hover:#232a33;--ok:#5bd3a0;
-  {% if not marca.cabecera %}--cab:#1a1f26;--sobre-cab:#e4e8ee;{% endif %}}}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:0;min-height:100vh;font:15px/1.5 Inter,"Segoe UI",Roboto,system-ui,-apple-system,sans-serif;background:var(--fondo);color:var(--texto);display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
-:focus-visible{outline:3px solid var(--primario);outline-offset:2px}
-.cab{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 24px;background:var(--cab);color:var(--sobre-cab);border-bottom:{% if marca.cabecera %}3px solid var(--primario){% else %}1px solid var(--borde){% endif %}}
-.boton{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;min-height:44px;padding:0 14px 0 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 22%,transparent);background:color-mix(in srgb,currentColor 7%,transparent);color:inherit;font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
-.boton:hover,.persona:hover,.persona[aria-expanded=true]{background:color-mix(in srgb,currentColor 14%,transparent)}
-.marca{display:flex;align-items:center;gap:12px;min-width:0;font-size:18px;font-weight:700}
-.marca img{height:36px;width:auto}
-.marca .ad{width:36px;height:36px;flex:none;border-radius:10px;background:var(--primario);color:var(--sobre-primario);display:grid;place-items:center;font-size:14px}
-.marca .nom{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip{font-size:12px;font-weight:700;padding:3px 10px;border-radius:8px;background:#ffe0b2;color:#5a3300}
-.chip.pro{background:#c8f0e0;color:#0b3b2c}
-.hueco{flex:1}
-.sesion{position:relative}
-.persona{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 10px 4px 6px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;font-weight:600;cursor:pointer}
-.ini{width:34px;height:34px;flex:none;border-radius:50%;background:color-mix(in srgb,currentColor 16%,transparent);display:grid;place-items:center;font-size:13px;font-weight:700;text-transform:uppercase}
-.menu{position:absolute;right:0;top:calc(100% + 8px);min-width:230px;padding:6px;background:var(--tarjeta);color:var(--texto);border:1px solid var(--borde);border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.2)}
-.menu .quien{padding:8px 12px 10px;margin-bottom:6px;border-bottom:1px solid var(--borde);font-weight:600}
-.menu a,.menu button{display:flex;align-items:center;width:100%;min-height:44px;padding:0 12px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer}
-.menu a:hover,.menu button:hover{background:var(--hover)}
-.menu hr{border:0;border-top:1px solid var(--borde);margin:6px 0}
+{% include "_estilo.html" %}
 main{padding:24px;flex:1}
 .tope{display:flex;align-items:end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
 h1{margin:0;font-size:24px;line-height:1.3}
@@ -58,11 +31,6 @@ h1{margin:0;font-size:24px;line-height:1.3}
 .punto{width:8px;height:8px;flex:none;border-radius:50%;background:var(--mal)}
 .on .punto{background:var(--ok)}
 .vacio{grid-column:1/-1;color:var(--suave)}
-dialog{width:min(400px,calc(100vw - 32px));border:0;border-radius:16px;padding:22px 24px;background:var(--tarjeta);color:var(--texto);box-shadow:0 20px 50px rgba(0,0,0,.35)}
-dialog::backdrop{background:rgba(0,0,0,.45)}
-dialog h2{margin:0 0 14px;font-size:19px}
-dl{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;margin:0 0 18px}dt{color:var(--suave)}dd{margin:0;overflow-wrap:anywhere}
-.cerrar{display:block;min-height:44px;margin-left:auto;padding:0 18px;border:0;border-radius:10px;background:var(--primario);color:var(--sobre-primario);font:inherit;font-weight:600;cursor:pointer}
 @media (max-width:760px){.persona .largo,.cab>.ajustes{display:none}.persona{padding:4px}}
 @media (max-width:600px){
   .cab{padding:8px 12px;gap:10px}.cab .boton{padding:0}.cab .boton span,.cab .nom.nuestro{display:none}
@@ -72,22 +40,12 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;margin:0 0 18px}dt{c
 </head>
 <body>
 <header class="cab">
-  {% if volver %}<a class="boton volver" href="{{ volver }}" aria-label="Aplicaciones">{{ CUADRICULA }}<span>Aplicaciones</span></a>{% endif %}
+  {{ comun.aplicaciones(volver) }}
   <div class="marca">{% if marca.logo %}<img src="{{ marca.logo }}" alt="">{% else %}<span class="ad" aria-hidden="true">{{ marca.siglas }}</span>{% endif %}<span class="nom{% if not principal %} nuestro{% endif %}">{{ marca.nombre }}</span></div>
   {% if not propio %}<span class="chip {{ entorno }}">{{ entorno|upper }}</span>{% endif %}
   <span class="hueco"></span>
   {% if it %}<a class="boton ajustes" href="{{ ajustes }}">Ajustes</a>{% endif %}
-  <div class="sesion">
-    <button type="button" class="persona" id="persona" aria-haspopup="true" aria-expanded="false" aria-controls="menu" aria-label="Cuenta de {{ usuario }}"><span class="ini" aria-hidden="true">{{ sesion_ini }}</span><span class="largo">{{ usuario }}</span></button>
-    <div class="menu" id="menu" hidden>
-      <div class="quien">{{ usuario }}</div>
-      {% if volver %}<a href="{{ volver }}">Aplicaciones</a>{% endif %}
-      {% if it %}<a href="{{ ajustes }}">Ajustes</a>{% endif %}
-      <button type="button" id="info">Información</button>
-      <hr>
-      <a class="salir" href="/ajustes/salir">Salir</a>
-    </div>
-  </div>
+  {{ comun.persona(usuario, volver, ajustes if it else "") }}
 </header>
 <main>
   <div class="tope">
@@ -106,23 +64,13 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;margin:0 0 18px}dt{c
     <p class="vacio" id="nada" hidden>Ninguna app se llama así.</p>
   </section>
 </main>
-<dialog id="acerca" aria-labelledby="acerca-t"><h2 id="acerca-t">{{ marca.nombre }}</h2>
-  <dl><dt>Versión</dt><dd>{{ version }}</dd><dt>Entorno</dt><dd>{{ entorno|upper }}</dd><dt>Persona</dt><dd>{{ usuario }}</dd><dt>Permiso</dt><dd>{{ "Administrador" if it else "Usuario" }}</dd></dl>
-  <form method="dialog"><button class="cerrar">Cerrar</button></form>
-</dialog>
+{{ comun.informacion(marca.nombre, version, entorno, usuario, it) }}
 <script>
 // si el icono de una app no carga, vuelve a su inicial
 document.querySelectorAll(".ico-img img").forEach(function (img) {
   function letra() { var s = img.parentNode; s.classList.remove("ico-img"); s.textContent = s.dataset.letra; }
   if (img.complete && !img.naturalWidth) letra(); else img.addEventListener("error", letra);
 });
-// el menú de la persona
-var persona = document.getElementById("persona"), menu = document.getElementById("menu");
-function abrir(si) { menu.hidden = !si; persona.setAttribute("aria-expanded", String(si)); }
-persona.addEventListener("click", function () { abrir(menu.hidden); });
-document.addEventListener("click", function (e) { if (!e.target.closest(".sesion")) abrir(false); });
-document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !menu.hidden) { abrir(false); persona.focus(); } });
-document.getElementById("info").addEventListener("click", function () { abrir(false); document.getElementById("acerca").showModal(); });
 // el buscador filtra las tarjetas por nombre
 var filtro = document.getElementById("filtro"), nada = document.getElementById("nada");
 if (filtro) filtro.addEventListener("input", function () {

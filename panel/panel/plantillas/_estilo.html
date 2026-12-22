@@ -1,0 +1,33 @@
+{# Lo común de las pantallas del panel: colores de la marca, cabecera, botones, menú de la persona y ventanas. #}
+:root{--fondo:#f4f6f8;--tarjeta:#fff;--texto:#1b2430;--suave:#5a6675;--borde:#dde3ea;--hover:#eef2f6;
+  --primario:{{ marca.color }};--sobre-primario:{{ marca.sobre_color }};--ok:#1e8a63;--mal:#8d9199;
+  --cab:{{ marca.cabecera or "#fff" }};--sobre-cab:{{ marca.sobre_cabecera or "#1b2430" }}}
+@media (prefers-color-scheme:dark){:root{--fondo:#111418;--tarjeta:#1a1f26;--texto:#e4e8ee;--suave:#a9b4c0;--borde:#2f3742;--hover:#232a33;--ok:#5bd3a0;
+  {% if not marca.cabecera %}--cab:#1a1f26;--sobre-cab:#e4e8ee;{% endif %}}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;font:15px/1.5 Inter,"Segoe UI",Roboto,system-ui,-apple-system,sans-serif;background:var(--fondo);color:var(--texto);display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:3px solid var(--primario);outline-offset:2px}
+.cab{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 24px;background:var(--cab);color:var(--sobre-cab);border-bottom:{% if marca.cabecera %}3px solid var(--primario){% else %}1px solid var(--borde){% endif %}}
+.boton{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;min-height:44px;padding:0 14px 0 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 22%,transparent);background:color-mix(in srgb,currentColor 7%,transparent);color:inherit;font-size:14px;font-weight:600;text-decoration:none;white-space:nowrap}
+.boton:hover,.persona:hover,.persona[aria-expanded=true]{background:color-mix(in srgb,currentColor 14%,transparent)}
+.marca{display:flex;align-items:center;gap:12px;min-width:0;font-size:18px;font-weight:700}
+.marca img{height:36px;width:auto}
+.marca .ad{width:36px;height:36px;flex:none;border-radius:10px;background:var(--primario);color:var(--sobre-primario);display:grid;place-items:center;font-size:14px}
+.marca .nom{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{font-size:12px;font-weight:700;padding:3px 10px;border-radius:8px;background:#ffe0b2;color:#5a3300}
+.chip.pro{background:#c8f0e0;color:#0b3b2c}
+.hueco{flex:1}
+.sesion{position:relative}
+.persona{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 10px 4px 6px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.ini{width:34px;height:34px;flex:none;border-radius:50%;background:color-mix(in srgb,currentColor 16%,transparent);display:grid;place-items:center;font-size:13px;font-weight:700;text-transform:uppercase}
+.menu{position:absolute;right:0;top:calc(100% + 8px);min-width:230px;padding:6px;background:var(--tarjeta);color:var(--texto);border:1px solid var(--borde);border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.2)}
+.menu .quien{padding:8px 12px 10px;margin-bottom:6px;border-bottom:1px solid var(--borde);font-weight:600}
+.menu a,.menu button{display:flex;align-items:center;width:100%;min-height:44px;padding:0 12px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer}
+.menu a:hover,.menu button:hover{background:var(--hover)}
+.menu hr{border:0;border-top:1px solid var(--borde);margin:6px 0}
+dialog{width:min(400px,calc(100vw - 32px));border:0;border-radius:16px;padding:22px 24px;background:var(--tarjeta);color:var(--texto);box-shadow:0 20px 50px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{margin:0 0 14px;font-size:19px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;margin:0 0 18px}dt{color:var(--suave)}dd{margin:0;overflow-wrap:anywhere}
+.cerrar{display:block;min-height:44px;margin-left:auto;padding:0 18px;border:0;border-radius:10px;background:var(--primario);color:var(--sobre-primario);font:inherit;font-weight:600;cursor:pointer}

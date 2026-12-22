@@ -482,7 +482,9 @@ def _solo_it(request: Request):
     if not usuario(request):
         return RedirectResponse("/ajustes/entrar?next=/ajustes/", status_code=303)
     if not es_it(request):
-        return plantillas.TemplateResponse(request, "ajustes.html", {"usuario": usuario(request), "sin_permiso": True},
+        return plantillas.TemplateResponse(request, "ajustes.html", {
+            "usuario": usuario(request), "sin_permiso": True, "marca": marca_de(None), "entorno": entorno_de(request),
+            "version": env("VERSION", "local")},
                                            status_code=403)
     return None
 
@@ -504,7 +506,8 @@ def pagina_ajustes(request: Request, clave_nueva: dict | None = None):
     en_cola = _peticiones_en_cola()
     lista = tarjetas(cat)
     r = plantillas.TemplateResponse(request, "ajustes.html", {
-        "usuario": usuario(request), "sin_permiso": False, "cat": cat, "tarjetas": lista,
+        "usuario": usuario(request), "sin_permiso": False, "marca": marca_de(None),
+        "entorno": entorno_de(request), "cat": cat, "tarjetas": lista,
         "secciones": secciones(cat, lista), "principales": sorted(principales(cat)),
         "token": guardado.hay_token(), "en_cola": en_cola, "resultados": _resultados(),
         "algo_en_curso": bool(en_curso.leer()),

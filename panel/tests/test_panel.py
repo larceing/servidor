@@ -409,6 +409,18 @@ class Principal(unittest.TestCase):
         poner_catalogo(cat)
         self.assertIn("--primario:#1D4F7A;--sobre-primario:#fff", ver())
 
+    def test_ajustes_va_por_partes_y_con_el_mismo_menu(self):
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            r = cliente("henry", ["/IT"]).get("/ajustes/")
+        for parte in ("aplicaciones", "anadir", "conexiones", "api", "actividad"):
+            self.assertEqual(r.text.count(f'<section class="parte" id="{parte}">'), 1)
+            self.assertIn(f'<a href="#{parte}">', r.text)
+        self.assertIn('class="informacion"', r.text)
+        self.assertNotIn("fonts.googleapis", r.text)
+        r = cliente("ana", ["/PRO/Tareas"]).get("/ajustes/")
+        self.assertEqual(r.status_code, 403)
+        self.assertNotIn('class="parte"', r.text)
+
     def test_dos_apps_con_el_mismo_nombre_ensenan_su_ruta(self):
         cat = json.loads(json.dumps(CATALOGO))
         cat["entradas"]["dev"][1]["nombre"] = cat["entradas"]["dev"][0]["nombre"]
