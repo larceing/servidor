@@ -1790,7 +1790,7 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
             poner_env(d / ".env", {"VERSION": actual})
             raise Error(f"no se puede descargar {imagen}:{version} (¿existe? si es privada, el servidor necesita "
                         "docker login ghcr.io)")
-    _dca(ruta, ent, "up", "-d", "--remove-orphans")
+    _dca(ida, ent, "up", "-d", "--remove-orphans")
     t = 0
     while t < ESPERA_SALUD:
         if app_responde(m, ent, host, cam):
@@ -1820,7 +1820,7 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
         motivo = "no cumple el estándar (" + ", ".join(incumple(est.get("comprobaciones", []))) + ")"
     if actual and actual != version:
         poner_env(d / ".env", {"VERSION": actual})
-        _dca(ruta, ent, "up", "-d", "--remove-orphans")
+        _dca(ida, ent, "up", "-d", "--remove-orphans")
         raise Error(f"la versión {version} de {ruta} {motivo}: sigue {actual}")
     raise Error(f"la versión {version} de {ruta} {motivo}")
 

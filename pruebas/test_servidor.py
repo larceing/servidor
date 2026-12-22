@@ -980,6 +980,21 @@ class Estandar(Base):
             S.desplegar_app("inventario", "pro", version)
         return dca
 
+    def test_una_subapp_se_arranca_en_su_carpeta_y_no_en_la_de_otra(self):
+        # una suelta y una subapp con la misma ruta: cada una, su compose
+        self.alta()
+        S.guardar_registro(S.validar_manifiesto({"ruta": "cliente", "nombre": "Cliente", "grupo": "Cliente", "principal": True}))
+        self.alta(dentro="cliente")
+        (self.dir / "secretos").mkdir(exist_ok=True)
+        S.poner_env(self.dir / "secretos" / "cliente-inventario-dev.env", {"KEYCLOAK_CLIENT_SECRET": "s"})
+        with mock.patch.object(S, "log"), mock.patch.object(S.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(S, "_dca") as dca, mock.patch.object(S, "app_responde", return_value=True), \
+                mock.patch.object(S, "_pedir_en_entrada", return_value=_app_que_responde()):
+            S.desplegar_app("cliente.inventario", "dev", "sha-abc1234")
+        self.assertEqual(dca.call_args.args[:2], ("cliente.inventario", "dev"))
+        self.assertTrue((self.dir / "apps" / "cliente.inventario" / "dev" / "docker-compose.yml").exists())
+        self.assertFalse((self.dir / "apps" / "inventario").exists())
+
     def test_en_modo_aviso_despliega_y_lo_apunta(self):
         self.alta()
         self._desplegar(_app_que_responde(cabeceras=False))
