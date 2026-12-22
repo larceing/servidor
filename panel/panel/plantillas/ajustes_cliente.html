@@ -1,0 +1,78 @@
+<!doctype html>
+{# Los ajustes de un cliente (una app principal): cómo están sus apps y su marca. Nada de las demás
+   ni del servidor. Mismo aspecto que Ajustes, con su nombre, su logo y sus colores. #}
+{%- import "_persona.html" as comun -%}
+{%- macro icono(d) -%}<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ d }}"/></svg>{%- endmacro -%}
+{%- macro logo() -%}<div class="marca">{% if marca.logo %}<img src="{{ marca.logo }}" alt="">{% else %}<span class="ad" aria-hidden="true">{{ marca.siglas }}</span>{% endif %}<span class="nom">Ajustes</span></div>{%- endmacro -%}
+{%- set PARTES = [("aplicaciones", "Aplicaciones", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
+                  ("marca", "Marca", "M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z")] -%}
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ajustes · {{ marca.nombre }}</title>
+<style>
+{% include "_estilo.html" %}
+{% include "_ajustes.html" %}
+</style>
+</head>
+<body>
+{% if not sin_permiso %}
+<aside class="lado">
+  {{ comun.aplicaciones(volver) }}
+  {{ logo() }}
+  <nav class="nav" aria-label="Ajustes">{% for id, nombre, d in PARTES %}<a href="#{{ id }}">{{ icono(d) }}{{ nombre }}</a>{% endfor %}</nav>
+  {{ comun.persona(usuario, volver) }}
+</aside>
+{% endif %}
+<header class="cab"{% if sin_permiso %} style="display:flex"{% endif %}>
+  {{ comun.aplicaciones(volver) }}
+  {{ logo() }}
+  <span class="hueco"></span>
+  {{ comun.persona(usuario, volver) }}
+</header>
+<main{% if sin_permiso %} class="solo"{% endif %}>
+{% if sin_permiso %}
+  <h1>Ajustes de {{ marca.nombre }}</h1>
+  <div class="aviso mal">No tienes permiso para ver los ajustes de {{ marca.nombre }}.</div>
+{% else %}
+  {% for m in avisos %}<div class="aviso {{ m.tipo }}">{{ m.texto }}</div>{% endfor %}
+  <section class="parte" id="aplicaciones">
+  <div class="tope"><div><h1>Aplicaciones</h1><p class="sub">Las de {{ marca.nombre }} y la versión que tiene cada una.</p></div></div>
+  <div class="rejilla">
+  {% for t in tarjetas %}
+  <div class="app">
+    <div class="app-cab"><h2>{{ t.nombre }}</h2></div>
+    <div class="entornos">
+      {% for e in t.entornos %}
+      <div class="entorno">
+        <h3>{{ nombres[e.nombre] }} <span class="punto {{ 'ok' if e.ok else 'mal' }}" title="{{ e.detalle or 'responde' }}"></span></h3>
+        <div class="version">{{ e.version or "—" }}</div>
+        <div class="texto">{% if e.url %}<a href="{{ e.url }}">{{ e.url.split('//')[-1] }}</a>{% endif %}{% if e.detalle %} · {{ e.detalle }}{% endif %}</div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% else %}<p class="texto">Aún no tiene aplicaciones.</p>
+  {% endfor %}
+  </div>
+  </section>
+
+  <section class="parte" id="marca">
+  <div class="tope"><div><h1>Marca</h1><p class="sub">Los colores de la portada de {{ marca.nombre }}.</p></div></div>
+  <div class="formularios">
+    <form class="form" method="post" action="{{ aqui }}marca/"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="grupo-campo"><label for="color">Color de la marca</label><input type="text" id="color" name="color" value="{{ principal.color or '' }}" placeholder="#1D4F7A" pattern="#[0-9A-Fa-f]{6}"></div>
+      <div class="grupo-campo"><label for="cabecera">Color de la cabecera (vacío: blanca)</label><input type="text" id="cabecera" name="color_cabecera" value="{{ principal.color_cabecera or '' }}" placeholder="#1A1A1A" pattern="#[0-9A-Fa-f]{6}"></div>
+      <button class="b1" type="submit">Guardar</button>
+    </form>
+  </div>
+  </section>
+{% endif %}
+</main>
+{% if not sin_permiso %}<nav class="nav abajo" aria-label="Ajustes">{% for id, nombre, d in PARTES %}<a href="#{{ id }}">{{ icono(d) }}{{ nombre }}</a>{% endfor %}</nav>{% endif %}
+{{ comun.informacion(marca.nombre, version, entorno, usuario, not sin_permiso) }}
+<script>
+{% include "_partes.html" %}
+</script>
+</body>
+</html>

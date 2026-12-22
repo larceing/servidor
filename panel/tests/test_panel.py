@@ -438,6 +438,80 @@ class Principal(unittest.TestCase):
         self.assertIn("va a spsil-portal", r.text)
         self.assertIn('name="id" value="spsil.tareas"', r.text)
 
+    def test_su_portada_lleva_a_sus_ajustes_y_no_a_los_generales(self):
+        r = cliente_spsil("henry", ["/IT"]).get("/portada/")
+        self.assertIn('href="https://spsil.ejemplo.com/ajustes/"', r.text)
+        self.assertNotIn("pro.ejemplo.com/ajustes/", r.text)
+        r = cliente("henry", ["/IT"], entorno="dev").get("/portada/", headers={"X-Principal": "spsil"})
+        self.assertIn('href="https://spsil.ejemplo.com/ajustes/"', r.text)
+        self.assertNotIn("pro.ejemplo.com/ajustes/", r.text)
+        cat = json.loads(json.dumps(CON_SPSIL))
+        next(a for a in cat["apps"] if a.get("principal"))["dominio"] = ""
+        poner_catalogo(cat)
+        r = cliente("henry", ["/IT"]).get("/portada/", headers={"X-Principal": "spsil"})
+        self.assertIn('href="https://pro.ejemplo.com/ajustes/de/spsil/"', r.text)
+
+    def test_sus_ajustes_solo_ensenan_lo_suyo(self):
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            r = cliente_spsil("henry", ["/IT"]).get("/ajustes/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Tareas SPSIL", r.text)
+        for ajeno in ("Inventario", "Lin-AI", "yo/tareas", "token", "Cloudflare", "/ajustes/poner/", "/ajustes/apps/", "pro.ejemplo.com"):
+            self.assertNotIn(ajeno, r.text, ajeno)
+
+    def test_en_su_dominio_no_existen_los_ajustes_generales(self):
+        """Ni escribiendo la dirección, ni siendo de IT."""
+        for c in (cliente_spsil(), cliente_spsil("susana", ["/PRO/SPSIL/Tareas"]), cliente_spsil("henry", ["/IT"])):
+            for camino in ("estado.json", "de/spsil/", "api/v1/yo", "api/v1/apps"):
+                self.assertEqual(c.get(f"/ajustes/{camino}", follow_redirects=False).status_code, 404, camino)
+            for camino in ("poner/", "pasar-a-pro/", "github/", "npm/", "apps/anadir/", "apps/quitar/", "cloudflare/"):
+                self.assertEqual(c.post(f"/ajustes/{camino}", data={"id": "tareas"}).status_code, 404, camino)
+        self.assertEqual(cliente_spsil().get("/ajustes/salud").status_code, 200)
+
+    def test_una_persona_del_cliente_no_entra_en_ningunos_ajustes(self):
+        for g in (["/PRO/SPSIL/Tareas"], ["/PRO/SPSIL/Tareas/Admin"], ["/PRO/SPSIL/IT"]):
+            c = cliente_spsil("susana", g)
+            self.assertNotIn("Ajustes", c.get("/portada/").text)
+            r = c.get("/ajustes/")
+            self.assertEqual(r.status_code, 403)
+            self.assertNotIn('class="parte"', r.text)
+            self.assertEqual(c.post("/ajustes/marca/", data={"color": "#000000"}).status_code, 403)
+            c = cliente("susana", g)   # y por la dirección general, tampoco
+            for camino in ("", "estado.json"):
+                self.assertEqual(c.get(f"/ajustes/{camino}").status_code, 403)
+        self.assertEqual(list(Path(TMP, "peticiones").glob("*.json")), [])
+
+    def test_guardar_su_marca_no_toca_lo_demas(self):
+        cat = json.loads(json.dumps(CON_SPSIL))
+        app = next(a for a in cat["apps"] if a.get("principal"))
+        app.update(tema="spsil", logo="l.webp", redirigir={"stock": "/paginas/", "auth": "https://users.ejemplo.com"})
+        poner_catalogo(cat)
+        c = cliente_spsil("henry", ["/IT"])
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            csrf = __import__("re").search(r'name="csrf" value="([^"]+)"', c.get("/ajustes/").text).group(1)
+            self.assertEqual(c.post("/ajustes/marca/", data={"color": "#F7C600"}).status_code, 403)   # sin csrf
+            c.post("/ajustes/marca/", data={"color": "rojo", "csrf": csrf})
+            self.assertEqual(list(Path(TMP, "peticiones").glob("*.json")), [])
+            r = c.post("/ajustes/marca/", data={"color": "#F7C600", "color_cabecera": "", "csrf": csrf}, follow_redirects=False)
+        self.assertEqual(r.headers["location"], "/ajustes/")
+        pet = json.loads(next(Path(TMP, "peticiones").glob("*.json")).read_text())
+        self.assertEqual((pet["accion"], pet["quien"]), ("principal_ajustes", "henry"))
+        self.assertEqual(pet["datos"], {"id": "spsil", "tema": "spsil", "logo": "l.webp", "color": "#F7C600", "color_cabecera": "",
+                                        "redirigir": "stock>/paginas/ auth>https://users.ejemplo.com"})
+
+    def test_ajustes_de_un_cliente_sin_dominio(self):
+        cat = json.loads(json.dumps(CON_SPSIL))
+        next(a for a in cat["apps"] if a.get("principal"))["dominio"] = ""
+        poner_catalogo(cat)
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            r = cliente("henry", ["/IT"]).get("/ajustes/de/spsil/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('volver" href="/spsil/"', r.text)
+        self.assertIn('action="/ajustes/de/spsil/marca/"', r.text)
+        self.assertNotIn("Inventario", r.text)
+        self.assertEqual(cliente("ana", ["/PRO/SPSIL"]).get("/ajustes/de/spsil/").status_code, 403)
+        self.assertEqual(cliente("henry", ["/IT"]).get("/ajustes/de/otra/").status_code, 404)
+
     def test_anadir_dentro(self):
         c = cliente("henry", ["/IT"])
         with mock.patch.object(panel, "version_en", sin_versiones):
