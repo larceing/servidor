@@ -569,6 +569,36 @@ class Principal(Base):
             S._acc_principal_ajustes({"id": "spsil", "color": "", "color_cabecera": ""})
             self.assertEqual(guardado(), ("", ""))
 
+    def test_ocultar_solo_la_quita_de_la_portada(self):
+        def ocultas():
+            cat = S.catalogo()
+            return [e for e in S.ENTORNOS if next(x for x in cat["entradas"][e] if x["id"] == "spsil.tareas")["oculta"]]
+        self.sub()
+        antes = S.catalogo()["entradas"]["pro"]
+        with mock.patch.object(S, "aplicar_todo"):
+            S._acc_ocultar({"id": "spsil.tareas", "ocultas": ["pro"]})
+            self.assertEqual(ocultas(), ["pro"])
+            for a, b in zip(antes, S.catalogo()["entradas"]["pro"]):   # lo demás, igual
+                self.assertEqual({**a, "oculta": 0}, {**b, "oculta": 0})
+            m = S.registro()["spsil.tareas"]["manifiesto"]
+            S.guardar_registro(m, "yo/x")   # al releer su manifiesto se conserva
+            self.assertEqual(ocultas(), ["pro"])
+            S._acc_ocultar({"id": "spsil.tareas", "ocultas": []})
+            self.assertEqual(ocultas(), [])
+            for malo in ({"id": "spsil.tareas", "ocultas": ["otro"]}, {"id": "spsil", "ocultas": ["pro"]}, {"id": "nada", "ocultas": []}):
+                with self.assertRaises(S.Error):
+                    S._acc_ocultar(malo)
+
+    def test_sin_ninguna_version_no_sale_en_la_portada(self):
+        m = S.validar_manifiesto({"nombre": "Nueva", "ruta": "nueva", "puerto": 8000, "dentro": "spsil",
+                                  "despliegue": {"tipo": "servidor", "imagen": "ghcr.io/yo/nueva"}}, "yo/nueva")
+        S.guardar_registro(m, "yo/nueva")
+        d = S._dir_app("spsil.nueva", "dev")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".env").write_text("VERSION=sha-1234567\n")
+        cat = S.catalogo()["entradas"]
+        self.assertEqual([next(x for x in cat[e] if x["id"] == "spsil.nueva")["oculta"] for e in ("dev", "pro")], [False, True])
+
     def test_cloudflare_crea_el_registro_y_no_pisa_otro(self):
         llamadas = []
 

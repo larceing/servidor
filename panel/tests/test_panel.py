@@ -428,6 +428,24 @@ class Principal(unittest.TestCase):
         r = cliente("henry", ["/IT"], entorno="dev").get("/portada/")
         self.assertEqual(r.text.count("<small>/"), 2)
 
+    def test_las_ocultas_no_salen_en_la_portada(self):
+        cat = json.loads(json.dumps(CON_SPSIL))
+        next(a for a in cat["entradas"]["pro"] if a.get("id") == "spsil.tareas")["oculta"] = True
+        poner_catalogo(cat)
+        self.assertNotIn("Tareas SPSIL", cliente_spsil("henry", ["/IT"]).get("/portada/").text)
+        self.assertIn("Tareas SPSIL", cliente("henry", ["/IT"], entorno="dev").get("/portada/", headers={"X-Principal": "spsil"}).text)
+        with mock.patch.object(panel, "version_en", sin_versiones):   # en Ajustes sigue estando
+            r = cliente("henry", ["/IT"]).get("/ajustes/")
+        self.assertIn('name="id" value="spsil.tareas"', r.text)
+
+    def test_ocultar_deja_peticion(self):
+        c = cliente("henry", ["/IT"])
+        with mock.patch.object(panel, "version_en", sin_versiones):
+            csrf = __import__("re").search(r'name="csrf" value="([^"]+)"', c.get("/ajustes/").text).group(1)
+        c.post("/ajustes/apps/ocultar/", data={"id": "spsil.tareas", "ver_pro": "si", "csrf": csrf}, follow_redirects=False)
+        pet = json.loads(next(Path(TMP, "peticiones").glob("*.json")).read_text())
+        self.assertEqual((pet["accion"], pet["datos"]), ("ocultar", {"id": "spsil.tareas", "ocultas": ["dev"]}))
+
     def test_ajustes_la_agrupa_con_su_dominio(self):
         with mock.patch.object(panel, "version_en", sin_versiones):
             r = cliente("henry", ["/IT"]).get("/ajustes/")
