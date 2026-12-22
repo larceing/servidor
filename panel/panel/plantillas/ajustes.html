@@ -70,13 +70,13 @@
   .pag select { font: inherit; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; width: 100%; background: var(--panel); color: var(--ink); }
   .mas { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 10px; }
 
-  /* Plantilla común de las apps: cabecera clara con «Todas las apps», tarjetas blancas
+  /* Plantilla común de las apps: cabecera clara con «← Aplicaciones», tarjetas blancas
      redondeadas sobre #F3F6FA, botones en píldora y letra Roboto Flex. Color de Ajustes: #15202B. */
   :root { --fondo:#F3F6FA; --capa:#E6EBF2; --ink:#191C20; --muted:#43474E; --border:#E3E8EE; --acento:#1D4F7A; --azul-t:#D3E4F5; --sombra:none; }
   @media (prefers-color-scheme: dark) { :root { --fondo:#111418; --capa:#1D2024; --panel:#191C20; --ink:#E1E2E8; --muted:#C3C7CF; --border:#2B3036; --acento:#A0CAFD; --azul-t:#1F3A55; } }
   body { font-family: "Roboto Flex", Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
   .barra { padding: 12px 20px 0; color: var(--ink); }
-  .apps-btn { width: 44px; height: 44px; border-radius: 12px; background: var(--capa); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .apps-btn { min-width: 44px; height: 44px; padding: 0 12px; gap: 6px; border-radius: 12px; color: var(--acento); font-weight: 600; font-size: 14px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; flex: none; }
   .apps-btn:hover { background: var(--azul-t); }
   .marca { display: inline-flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 600; }
   .app-ico { width: 36px; height: 36px; border-radius: 10px; background: #15202B; color: #fff; display: grid; place-items: center; font-size: 18px; }
@@ -100,7 +100,7 @@
 </head>
 <body>
 <header class="barra">
-  <a class="apps-btn" href="/" title="Todas las apps" aria-label="Todas las apps"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2"/></svg></a>
+  <a class="apps-btn" href="/" aria-label="Aplicaciones"><span aria-hidden="true">←</span><span class="largo">Aplicaciones</span></a>
   <span class="marca"><span class="app-ico" aria-hidden="true">⚙</span>Ajustes</span>
   <span class="yo"><span class="avatar" aria-hidden="true">{{ (usuario or '?')[:1] }}</span><span class="largo">{{ usuario }}</span></span>
   <a class="salir" href="/ajustes/salir">Salir</a>

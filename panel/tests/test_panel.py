@@ -386,6 +386,11 @@ class Principal(unittest.TestCase):
         self.assertNotIn("Tareas SPSIL", r.text)
         r = c.get("/portada/", headers={"X-Principal": "spsil"})
         self.assertIn('href="/spsil/tareas/"', r.text)
+        self.assertIn('class="volver" href="/"', r.text)   # y de vuelta a la portada de DEV
+
+    def test_en_su_dominio_no_hay_portada_a_la_que_volver(self):
+        r = cliente_spsil("susana", ["/PRO/SPSIL/Tareas"]).get("/portada/")
+        self.assertNotIn('class="volver"', r.text)
 
     def test_ajustes_la_agrupa_con_su_dominio(self):
         with mock.patch.object(panel, "version_en", sin_versiones):
