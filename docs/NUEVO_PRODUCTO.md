@@ -60,6 +60,11 @@ En la caja del producto → *Más: su dominio, su portada*:
 comprueba DNS, proxy, certificado y respuesta, y Ajustes lo enseña. **Quitar su
 dominio** lo devuelve a donde iba antes (el DNS no se toca).
 
+**Sus ajustes.** El botón Ajustes de su portada lleva a los suyos
+(`spsil.<dominio>/ajustes/`; sin dominio, `pro.<dominio>/ajustes/de/spsil/`): cómo están
+sus apps y los colores de su marca, solo para IT. Los Ajustes del servidor y su API no
+existen en el dominio de un cliente: responden 404, también a IT.
+
 Lo que todavía no hace el servidor:
 
 - **El logo de un producto nuevo** (sin portal anterior del que copiarlo) se sube a

@@ -106,6 +106,25 @@ def en_dominio_de(request: Request) -> dict | None:
     return p if p and p.get("dominio") and host == p["dominio"] else None
 
 
+def cliente_del_dominio(request: Request) -> dict | None:
+    """La principal de cuyo dominio es esta peticion, mirando solo el host."""
+    host = request.headers.get("host", "").split(":")[0].rstrip(".").lower()
+    return next((a for a in principales().values() if host and a.get("dominio") == host), None)
+
+
+# Lo unico de /ajustes/ que existe en el dominio de un cliente: el login, su portada y sus propios ajustes.
+EN_SU_DOMINIO_RE = re.compile(r"^/ajustes/(?:|entrar|entrar/vuelta|salir|salud|marca/|estaticos/.*)\Z")
+
+
+@app.middleware("http")
+async def ajustes_generales_fuera_del_cliente(request: Request, call_next):
+    """Los Ajustes del servidor (y su API) no se sirven en el dominio de un cliente, ni a IT."""
+    camino = request.url.path
+    if camino.startswith("/ajustes/") and not EN_SU_DOMINIO_RE.match(camino) and cliente_del_dominio(request):
+        return Response(status_code=404)
+    return await call_next(request)
+
+
 def solo_it_host(request: Request) -> str:
     """El host si es uno de «Solo IT» (su login vuelve a él, no a PRO)."""
     host = request.headers.get("host", "").split(":")[0].lower()
@@ -293,6 +312,14 @@ def marca_de(p: dict | None) -> dict:
             "logo": f"/ajustes/estaticos/{p['ruta']}/{logo}" if hay else ""}
 
 
+def enlace_ajustes(p: dict | None) -> str:
+    """Los ajustes de esta portada: los de un cliente llevan a los suyos, nunca a los generales."""
+    general = f"{base_url(env('AJUSTES_EN', 'pro'))}/ajustes/"
+    if not p:
+        return general
+    return f"https://{p['dominio']}/ajustes/" if p.get("dominio") else f"{general}de/{p['ruta']}/"
+
+
 @app.get("/portada/")
 def portada(request: Request):
     p = principal_de(request)
@@ -326,7 +353,7 @@ def portada(request: Request):
         "usuario": usuario(request), "it": it, "apps": apps, "entorno": ent, "titulo": titulo, "sub": sub,
         "marca": marca_de(p), "principal": bool(p), "propio": propio, "volver": "/" if p and not propio else "",
         "version": env("VERSION", "local"),
-        "ajustes": f"{base_url(env('AJUSTES_EN', 'pro'))}/ajustes/" if base_url(env("AJUSTES_EN", "pro")) else "/ajustes/"})
+        "ajustes": enlace_ajustes(p)})
     r.headers["Cache-Control"] = "no-store"
     return r
 
@@ -495,7 +522,81 @@ def avisar(request: Request, tipo: str, texto: str) -> None:
 
 @app.get("/ajustes/")
 def ajustes(request: Request):
-    return pagina_ajustes(request)
+    p = cliente_del_dominio(request)
+    return pagina_cliente(request, p) if p else pagina_ajustes(request)
+
+
+# ── los ajustes de un cliente ────────────────────────────────────────────────
+# En su dominio son /ajustes/; sin dominio, /ajustes/de/<ruta>/. Solo lo suyo.
+
+def _solo_it_cliente(request: Request, p: dict, aqui: str):
+    """None si vale; si no, la respuesta que toca."""
+    if not usuario(request):
+        return RedirectResponse(f"/ajustes/entrar?next={aqui}", status_code=303)
+    if not es_it(request):
+        return plantillas.TemplateResponse(request, "ajustes_cliente.html", {
+            "usuario": usuario(request), "sin_permiso": True, "marca": marca_de(p), "entorno": entorno_de(request),
+            "volver": "/" if cliente_del_dominio(request) else f"/{p['ruta']}/", "version": env("VERSION", "local")},
+                                           status_code=403)
+    return None
+
+
+def pagina_cliente(request: Request, p: dict):
+    suyo = bool(cliente_del_dominio(request))
+    aqui = "/ajustes/" if suyo else f"/ajustes/de/{p['ruta']}/"
+    no = _solo_it_cliente(request, p, aqui)
+    if no is not None:
+        return no
+    cat = catalogo()
+    suyas = {**cat, "sin_alta": [], "apps": [a for a in cat.get("apps", []) if a.get("dentro") == p["ruta"]]}
+    r = plantillas.TemplateResponse(request, "ajustes_cliente.html", {
+        "usuario": usuario(request), "sin_permiso": False, "marca": marca_de(p), "principal": p, "aqui": aqui,
+        "volver": "/" if suyo else f"/{p['ruta']}/", "tarjetas": tarjetas(suyas), "nombres": NOMBRES,
+        "entorno": entorno_de(request), "avisos": request.session.pop("avisos", []),
+        "csrf": request.session.setdefault("csrf", secrets.token_urlsafe(24)), "version": env("VERSION", "local")})
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+async def _guardar_marca(request: Request, p: dict, aqui: str):
+    """Solo sus colores: lo demas de su portada se queda como estaba."""
+    if _solo_it_cliente(request, p, aqui) is not None:
+        return Response(status_code=403)
+    form = await request.form()
+    if not secrets.compare_digest(str(form.get("csrf", "")), request.session.get("csrf", "-")):
+        return Response(status_code=403)
+    colores = {k: str(form.get(k, "")).strip() for k in ("color", "color_cabecera")}
+    if any(v and not COLOR_RE.match(v) for v in colores.values()):
+        avisar(request, "mal", "Los colores van como #1D4F7A.")
+    else:
+        pedir(request, "principal_ajustes", {
+            "id": p["ruta"], "tema": p.get("tema") or "", "logo": p.get("logo") or "",
+            "redirigir": " ".join(f"{r}>{d}" for r, d in (p.get("redirigir") or {}).items()), **colores})
+        avisar(request, "bien", "Colores guardados. Se verán en menos de un minuto.")
+    return RedirectResponse(aqui, status_code=303)
+
+
+@app.post("/ajustes/marca/")
+async def marca_en_su_dominio(request: Request):
+    p = cliente_del_dominio(request)
+    return await _guardar_marca(request, p, "/ajustes/") if p else Response(status_code=404)
+
+
+@app.get("/ajustes/de/{ruta}/")
+def ajustes_de(request: Request, ruta: str):
+    p = principales().get(ruta)
+    if not p:
+        return Response(status_code=404)
+    ent = env("AJUSTES_EN", "pro")
+    if p.get("dominio") or (entorno_de(request) != ent and base_url(ent)):
+        return RedirectResponse(enlace_ajustes(p), status_code=303)
+    return pagina_cliente(request, p)
+
+
+@app.post("/ajustes/de/{ruta}/marca/")
+async def marca_de_cliente(request: Request, ruta: str):
+    p = principales().get(ruta)
+    return await _guardar_marca(request, p, f"/ajustes/de/{ruta}/") if p else Response(status_code=404)
 
 
 def pagina_ajustes(request: Request, clave_nueva: dict | None = None):
