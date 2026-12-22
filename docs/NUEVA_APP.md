@@ -108,6 +108,17 @@ lectura de paquetes (sirve para todas las apps de ese usuario). Si no, «Poner»
 4. Prueba en `dev.<dominio>/<ruta>/`.
 5. **Pasar a PRO** cuando esté bien.
 
+### Si sustituye a una instalación anterior
+
+Las conexiones no se vuelven a crear en cada cambio: se heredan.
+- **El nombre de red:** la app nueva toma el de la anterior (*También responde en DEV/PRO
+  como*, ver README), así que las apps que la llamaban siguen con la misma dirección.
+- **Las llaves:** la app nueva acepta las llaves que ya aceptaba la anterior. La primera vez
+  que llega una llave que no conoce, la comprueba contra la anterior y guarda solo su huella.
+  Nadie la lee ni la vuelve a escribir.
+- **Los ids:** se traen los datos con los mismos ids antes de tomar el nombre, porque una app
+  conectada puede dar por borrado lo que reciba con un 404.
+
 ## 3. Receta B: la app se despliega con su workflow (tipo `workflow`)
 
 Es lo que hacen Aris, Tareas SPSIL y Lin-AI, a propósito (base de datos compartida,

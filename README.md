@@ -141,6 +141,18 @@ La portada es la misma página para todos (`panel/panel/plantillas/portada.html`
 y la de cada principal. De una a otra solo cambian datos: nombre, logo, color de la marca y
 color de la cabecera, que se ponen en Ajustes. No se hacen plantillas por cliente.
 
+### Sustituir una instalación anterior sin tocar las apps que la llaman
+
+Si otras apps ya llaman a una instalación anterior por su nombre de red (p. ej. Odin a
+`http://tareas-dev:8000`), la app nueva puede tomar ese nombre en un entorno: al releerla
+en *Añadir* → *Si ya existe con otro nombre* → *También responde en DEV/PRO como*
+(«ninguno» lo quita; vacío deja lo que hubiera). Solo en apps que despliega el servidor.
+Al desplegar, si otro contenedor todavía tiene ese nombre, no despliega: dos contenedores
+con el mismo nombre se repartirían las llamadas. Así que primero se le cambia el nombre a la
+anterior y después se despliega la nueva. Volver atrás: «ninguno», desplegar y devolver su
+nombre a la anterior. Las llaves que ya usaban las otras apps se heredan en la app nueva
+(ver `docs/NUEVA_APP.md`), así que nadie tiene que crear otra conexión.
+
 ### Pasar a PRO
 
 Ajustes → **Pasar a PRO**: pone en PRO la versión que DEV dice tener. Con `workflow`,

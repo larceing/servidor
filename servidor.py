@@ -346,12 +346,14 @@ def nombre_de(plantilla: str, ruta: str, ent: str) -> str:
 # Lo que se guarda de una app ademas de su manifiesto (y se conserva al releerlo):
 #   dominio        PRO en su dominio (una app suelta o una principal con sus subapps)
 #   contenedores   {entorno: contenedor} si en un entorno se llama distinto (lo que ya habia)
+#   tambien        {entorno: nombre} otro nombre de red que toma en ese entorno: la direccion de una
+#                  instalacion anterior a la que otras apps ya llaman (solo apps que despliega el servidor)
 #   grupos_extra   mas grupos que la ven (sin /DEV/ ni /PRO/)
 #   ocultas        [entorno] donde no sale en la portada (su direccion sigue funcionando)
 #   tema, logo     (principal) tema de Keycloak y logo de su portada en su dominio
 #   redirigir      (principal) {ruta: destino} rutas viejas de su dominio
 #   npm_antes      (principal) a donde iba su dominio antes (para volver atras)
-CONSERVAR = ("dominio", "contenedores", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
+CONSERVAR = ("dominio", "contenedores", "tambien", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
              "ocultas")
 
 
@@ -364,6 +366,8 @@ def _limpiar_extra(datos: dict) -> dict:
     """Lo guardado que no cuadra no se usa (lo puede haber tocado alguien a mano)."""
     cont = datos.get("contenedores") if isinstance(datos.get("contenedores"), dict) else {}
     datos["contenedores"] = {e: v for e, v in cont.items() if e in ENTORNOS and isinstance(v, str) and CONTENEDOR.match(v)}
+    tam = datos.get("tambien") if isinstance(datos.get("tambien"), dict) else {}
+    datos["tambien"] = {e: v for e, v in tam.items() if e in ENTORNOS and isinstance(v, str) and CONTENEDOR.match(v)}
     ge = datos.get("grupos_extra") if isinstance(datos.get("grupos_extra"), list) else []
     datos["grupos_extra"] = [g for g in ge if isinstance(g, str) and GRUPO.match(g)][:8]
     oc = datos.get("ocultas") if isinstance(datos.get("ocultas"), list) else []
@@ -1560,8 +1564,9 @@ def _dir_app(ruta: str, ent: str) -> Path:
     return DIR / "apps" / ruta / ent
 
 
-def _compose_app(m: dict, ent: str, ida: str, contenedor: str) -> None:
+def _compose_app(m: dict, ent: str, ida: str, contenedor: str, tambien: str = "") -> None:
     d = _dir_app(ida, ent)
+    nombres = ", ".join([contenedor] + ([tambien] if tambien and tambien != contenedor else []))
     escribir(d / "docker-compose.yml", f"""# {m['nombre']} en {ent.upper()} (lo escribe servidor.py)
 services:
   app:
@@ -1575,7 +1580,7 @@ services:
       - datos:/datos
     networks:
       proxy:
-        aliases: [{contenedor}]
+        aliases: [{nombres}]
 volumes:
   datos:
 networks:
@@ -1796,7 +1801,13 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
         entorno_app.update({"KEYCLOAK_CLIENT_ID": cliente, "KEYCLOAK_CLIENT_SECRET": secreto, "AUTH_MODO": "sso"})
     poner_env(d / "app.env", entorno_app)
     poner_env(d / ".env", {"IMAGEN": imagen, "VERSION": version})
-    _compose_app(m, ent, ida, contenedor_en(datos, ent))
+    tambien = (datos.get("tambien") or {}).get(ent, "")
+    if tambien:
+        # nunca dos contenedores con el mismo nombre de red: si otro lo tiene, no se toma
+        otro = contenedor_de(tambien)
+        if otro and not otro.startswith(f"{ida.replace('.', '-')}-{ent}-"):
+            raise Error(f"{tambien} ya es de {otro}: cámbiale antes el nombre a esa app; no despliego")
+    _compose_app(m, ent, ida, contenedor_en(datos, ent), tambien)
     log(f"{ruta} {ent}: {imagen}:{version} (ahora: {actual or 'nada'})")
     if subprocess.run(["docker", "pull", "-q", f"{imagen}:{version}"], capture_output=True).returncode != 0:
         if subprocess.run(["docker", "image", "inspect", f"{imagen}:{version}"], capture_output=True).returncode != 0:
@@ -1881,6 +1892,20 @@ def _acc_registrar(d: dict) -> None:
             conts[ent] = v
     if conts:
         extra["contenedores"] = conts
+    tambien = {}
+    for ent in ENTORNOS:
+        if f"tambien_{ent}" not in d:
+            continue
+        v = str(d.get(f"tambien_{ent}") or "").strip()
+        v = "" if v == "ninguno" else v
+        if v and not CONTENEDOR.match(v):
+            raise Error(f"el otro nombre en {ent.upper()} no es válido: '{v}'")
+        if v and m["despliegue"]["tipo"] != "servidor":
+            raise Error("solo una app que despliega el servidor puede tomar otro nombre")
+        tambien[ent] = v
+    if tambien:
+        antes = (reg.get(ida) or {}).get("tambien") or {}
+        extra["tambien"] = {e: v for e, v in {**antes, **tambien}.items() if v}
     guardar_registro(m, repo, origen=str(d.get("origen", "panel"))[:20], **extra)
     log(f"{ida} dada de alta: {m['nombre']}" + (f" (dentro de /{m['dentro']}/)" if m.get("dentro") else ""))
     _keycloak_de(ida)
