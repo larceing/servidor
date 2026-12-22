@@ -102,6 +102,66 @@ class Memoria(Base):
                     S._acc_desplegar({"id": "inventario", "entorno": "dev", "version": "sha-abc1234", "memoria_mb": malo})
         dep.assert_not_called()
 
+class TambienResponde(Base):
+    """Una app que toma la dirección de una instalación anterior (p. ej. tareas-dev) en un entorno."""
+
+    def compose(self, tambien=""):
+        S._compose_app(S.registro()["inventario"]["manifiesto"], "dev", "inventario", "inventario-dev", tambien)
+        return (self.dir / "apps" / "inventario" / "dev" / "docker-compose.yml").read_text()
+
+    def registrar(self, **d):
+        man = {"ruta": "inventario", "nombre": "Inventario", "grupo": "Inventario",
+               "despliegue": {"tipo": "servidor", "imagen": "ghcr.io/yo/inventario"}}
+        with mock.patch.object(S, "_keycloak_de"), mock.patch.object(S, "aplicar_todo"), mock.patch.object(S, "log"):
+            S._acc_registrar({"repo": "yo/inventario", "manifiesto": man, **d})
+
+    def test_sin_el_campo_el_compose_sale_igual_que_antes(self):
+        self.alta()
+        texto = self.compose()
+        self.assertIn("aliases: [inventario-dev]\n", texto)
+        self.assertEqual(texto, self.compose(""))
+
+    def test_con_el_campo_responde_tambien_con_el_otro_nombre(self):
+        self.alta()
+        self.assertIn("aliases: [inventario-dev, tareas-dev]\n", self.compose("tareas-dev"))
+
+    def test_se_guarda_por_entorno_se_conserva_y_se_quita(self):
+        self.registrar(tambien_dev="tareas-dev")
+        self.assertEqual(S.registro()["inventario"]["tambien"], {"dev": "tareas-dev"})
+        self.registrar()  # releer el manifiesto no lo borra
+        self.assertEqual(S.registro()["inventario"]["tambien"], {"dev": "tareas-dev"})
+        self.registrar(tambien_pro="tareas-pro")
+        self.assertEqual(S.registro()["inventario"]["tambien"], {"dev": "tareas-dev", "pro": "tareas-pro"})
+        self.registrar(tambien_dev="ninguno")
+        self.assertEqual(S.registro()["inventario"]["tambien"], {"pro": "tareas-pro"})
+        with self.assertRaises(S.Error):
+            self.registrar(tambien_dev="MAL nombre")
+
+    def test_no_toma_un_nombre_que_ya_tiene_otro_contenedor(self):
+        self.registrar(tambien_dev="tareas-dev")
+        (self.dir / "secretos").mkdir(exist_ok=True)
+        S.poner_env(self.dir / "secretos" / "inventario-dev.env", {"KEYCLOAK_CLIENT_SECRET": "s3"})
+        with mock.patch.object(S, "contenedor_de", return_value="tareas-dev-app-1"), mock.patch.object(S, "log"), \
+                mock.patch.object(S, "_dca") as dca, mock.patch.object(S, "_compose_app") as comp:
+            with self.assertRaisesRegex(S.Error, "tareas-dev ya es de tareas-dev-app-1"):
+                S.desplegar_app("inventario", "dev", "sha-abc1234")
+        dca.assert_not_called()
+        comp.assert_not_called()
+        ok = mock.Mock(returncode=0)
+        with mock.patch.object(S, "contenedor_de", return_value="inventario-dev-app-1"), mock.patch.object(S, "log"), \
+                mock.patch.object(S.subprocess, "run", return_value=ok), mock.patch.object(S, "_dca"), \
+                mock.patch.object(S, "app_responde", return_value=True), mock.patch.object(S, "_compose_app") as comp, \
+                mock.patch.object(S, "comprobar_estandar", return_value=[]), mock.patch.object(S, "guardar_estandar"):
+            S.desplegar_app("inventario", "dev", "sha-abc1234")
+        self.assertEqual(comp.call_args.args[4], "tareas-dev")
+
+    def test_una_app_de_workflow_no_puede_tomar_otro_nombre(self):
+        man = {"ruta": "inventario", "nombre": "Inventario", "grupo": "Inventario", "despliegue": {"workflow": "d.yml"}}
+        with mock.patch.object(S, "_keycloak_de"), mock.patch.object(S, "aplicar_todo"), mock.patch.object(S, "log"):
+            with self.assertRaises(S.Error):
+                S._acc_registrar({"repo": "yo/inventario", "manifiesto": man, "tambien_dev": "tareas-dev"})
+
+
 class Manifiesto(Base):
     def test_minimo_y_valores_por_defecto(self):
         m = S.validar_manifiesto({"ruta": "linai", "nombre": "Lin-AI", "grupo": "/DEV/Lin-AI",

@@ -774,6 +774,9 @@ async def anadir(request: Request):
         for k in ("contenedor_dev", "contenedor_pro"):   # si en un entorno ya se llama distinto
             if len(apps) == 1 and str(form.get(k, "")).strip():
                 datos[k] = str(form.get(k)).strip()
+        for k in ("tambien_dev", "tambien_pro"):   # la dirección de una instalación anterior que toma
+            if len(apps) == 1 and str(form.get(k, "")).strip():
+                datos[k] = str(form.get(k)).strip()
         if str(form.get("grupos_extra", "")).strip():
             datos["grupos_extra"] = str(form.get("grupos_extra"))
         pedir(request, "registrar", datos)
