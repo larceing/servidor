@@ -155,6 +155,8 @@
         <form method="post" action="/ajustes/apps/principal/ajustes/"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ p.id }}">
           <div class="grupo-campo"><label>TEMA DEL LOGIN EN SU DOMINIO</label><input type="text" name="tema" value="{{ p.tema or '' }}" placeholder="keycloak"></div>
           <div class="grupo-campo"><label>LOGO (FICHERO DE SU PORTADA)</label><input type="text" name="logo" value="{{ p.logo or '' }}" placeholder="logo.webp"></div>
+          <div class="grupo-campo"><label>COLOR DE SU MARCA</label><input type="text" name="color" value="{{ p.color or '' }}" placeholder="#1D4F7A" pattern="#[0-9A-Fa-f]{6}"></div>
+          <div class="grupo-campo"><label>COLOR DE SU CABECERA (VACÍO: BLANCA)</label><input type="text" name="color_cabecera" value="{{ p.color_cabecera or '' }}" placeholder="#1A1A1A" pattern="#[0-9A-Fa-f]{6}"></div>
           <div class="grupo-campo"><label>RUTAS VIEJAS (RUTA&gt;DESTINO)</label><input type="text" name="redirigir" value="{% for r, dd in (p.redirigir or {}).items() %}{{ r }}>{{ dd }} {% endfor %}" placeholder="stock>/paginas/"></div>
           <button class="b2 pq" type="submit">Guardar</button>
         </form>

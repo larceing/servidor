@@ -266,6 +266,33 @@ def _enlace(a: dict, host_aqui: str) -> str:
     return cam if not h or h == host_aqui else f"https://{h}{cam}"
 
 
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}\Z")
+COLOR_NUESTRO = "#1D4F7A"
+
+
+def _letra_sobre(color: str) -> str:
+    """Blanco o casi negro: el que mejor se lee encima de ese color (contraste WCAG)."""
+    def lin(v: float) -> float:
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(int(color[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    luz = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return "#fff" if 1.05 / (luz + 0.05) >= (luz + 0.05) / 0.06 else "#1a1a1a"
+
+
+def marca_de(p: dict | None) -> dict:
+    """Lo único que cambia de una portada a otra: nombre, logo y colores."""
+    nombre = p["nombre"] if p else env("MARCA_NOMBRE", "Arce Data Lab")
+    color = (p or {}).get("color") or ""
+    cabecera = (p or {}).get("color_cabecera") or ""
+    color = color if COLOR_RE.match(color) else COLOR_NUESTRO
+    cabecera = cabecera if COLOR_RE.match(cabecera) else ""
+    logo = (p or {}).get("logo") or ""
+    hay = bool(p and FICHERO_RE.match(logo) and (_dir("ESTADO_DIR", "/estado") / "estaticos" / p["ruta"] / logo).is_file())
+    return {"nombre": nombre, "siglas": "".join(x[0] for x in nombre.split()[:2]).upper(), "color": color,
+            "sobre_color": _letra_sobre(color), "cabecera": cabecera, "sobre_cabecera": _letra_sobre(cabecera) if cabecera else "",
+            "logo": f"/ajustes/estaticos/{p['ruta']}/{logo}" if hay else ""}
+
+
 @app.get("/portada/")
 def portada(request: Request):
     p = principal_de(request)
@@ -291,10 +318,14 @@ def portada(request: Request):
     apps = [{**a, "enlace": _enlace(a, host),
              "salud_url": "" if a.get("principal") else _enlace(a, host) + (a.get("salud") or "version/"),
              "icono_url": _enlace(a, host) + a["icono"] if ICONO_RE.match(a.get("icono") or "") else ""} for a in apps]
-    logo = (p or {}).get("logo", "") if en_dominio_de(request) else ""
-    r = plantillas.TemplateResponse(request, "portada_principal.html" if p else "portada.html", {
+    nombres = [a["nombre"].lower() for a in apps]
+    for a in apps:   # dos con el mismo nombre: se distinguen por su ruta
+        a["repetida"] = nombres.count(a["nombre"].lower()) > 1
+    propio = bool(en_dominio_de(request))
+    r = plantillas.TemplateResponse(request, "portada.html", {
         "usuario": usuario(request), "it": it, "apps": apps, "entorno": ent, "titulo": titulo, "sub": sub,
-        "logo": f"/{logo}" if logo and FICHERO_RE.match(logo) else "", "propio": bool(en_dominio_de(request)),
+        "marca": marca_de(p), "principal": bool(p), "propio": propio, "volver": "/" if p and not propio else "",
+        "version": env("VERSION", "local"),
         "ajustes": f"{base_url(env('AJUSTES_EN', 'pro'))}/ajustes/" if base_url(env("AJUSTES_EN", "pro")) else "/ajustes/"})
     r.headers["Cache-Control"] = "no-store"
     return r
@@ -669,8 +700,9 @@ async def ajustes_principal(request: Request):
     if form is None:
         return Response(status_code=403)
     pedir(request, "principal_ajustes", {"id": _id(form), "tema": str(form.get("tema", "")), "logo": str(form.get("logo", "")),
+                                         "color": str(form.get("color", "")), "color_cabecera": str(form.get("color_cabecera", "")),
                                          "redirigir": str(form.get("redirigir", ""))})
-    avisar(request, "bien", "Pedido: guardar su portada (tema, logo y rutas viejas).")
+    avisar(request, "bien", "Pedido: guardar su portada (marca, tema y rutas viejas).")
     return _volver()
 
 

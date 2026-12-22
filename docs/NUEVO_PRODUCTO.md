@@ -46,7 +46,7 @@ gris) se crea a mano en el DNS.
 En la caja del producto → *Más: su dominio, su portada*:
 
 1. Opcional: **tema del login** (un tema que ya exista en Keycloak), **logo** (un
-   fichero de su portada) y **rutas viejas** (`stock>/paginas/` lleva una ruta vieja a
+   fichero de su portada), **color de su marca**, **color de su cabecera** y **rutas viejas** (`stock>/paginas/` lleva una ruta vieja a
    otra; `auth>https://users.<dominio>` manda la ruta a otro dominio con el camino
    entero). **Guardar.**
 2. El dominio (`spsil.<dominio>`) y **Poner en su dominio**. El servidor hace, por

@@ -137,6 +137,10 @@ dominio, `pro…/spsil/…` lleva allí, la portada de ese dominio tiene su prop
 Keycloak (`servidor-<principal>`, con el tema que se le ponga) y su logo, y se pueden
 redirigir rutas viejas (`stock>/paginas/`; a otro dominio sin camino, p. ej. `auth>https://users.midominio.com`, se lleva el camino entero).
 
+La portada es la misma página para todos (`panel/panel/plantillas/portada.html`), la nuestra
+y la de cada principal. De una a otra solo cambian datos: nombre, logo, color de la marca y
+color de la cabecera, que se ponen en Ajustes. No se hacen plantillas por cliente.
+
 ### Pasar a PRO
 
 Ajustes → **Pasar a PRO**: pone en PRO la versión que DEV dice tener. Con `workflow`,
