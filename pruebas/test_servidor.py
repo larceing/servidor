@@ -370,6 +370,12 @@ class LimitesYEscaneos(Base):
         for ruta in ("/.env", "/.env.local", "/tareas/.git/config", "/wp-login.php", "/blog/wp-admin/x", "/phpMyAdmin/"):
             self.assertEqual(f.search(self._linea(ruta))["ip"], "203.0.113.7", ruta)
 
+    def test_reconoce_los_escaneos_directos_a_la_ip(self):
+        linea = ' {} - GET http 203.0.113.1 "{}" [Client 203.0.113.7] [Length 10] [Gzip -] "curl" "-"'
+        for estado in (200, 404):
+            self.assertEqual(self._filtro().search(linea.format(estado, "/.env"))["ip"], "203.0.113.7")
+        self.assertIsNone(self._filtro().search(linea.format(404, "/")))
+
     def test_no_toca_a_la_gente(self):
         f = self._filtro()
         for ruta in ("/", "/tareas/", "/.well-known/openid-configuration", "/environment", "/buscar?q=/.env",

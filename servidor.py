@@ -881,9 +881,11 @@ def conf_escaneos(c: dict) -> dict:
     logs = c.get("LOGS_PROXY") or LOGS_PROXY
     if not re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", logs):
         raise Error(f"LOGS_PROXY no válido: '{logs}'")
+    # Dos formatos: el de los hosts (cache, estado de la app y estado) y el del registro
+    # de quien llega sin dominio (solo el estado). Ahi no hay ninguna app: vale cualquiera.
     return {f"filter.d/{F2B}.conf": rf"""# Lo escribe servidor.py: no lo cambies a mano
 [Definition]
-failregex = ^\s*\S+ \S+ (?!2|304)\d{{3}} - \S+ \S+ \S+ "/(?i:[^"?]*/)?(?i:{RUTAS_ESCANEO})[^"]*" \[Client <HOST>\]
+failregex = ^\s*(?:\S+ \S+ (?!2|304)\d{{3}}|\d{{3}}) - \S+ \S+ \S+ "/(?i:[^"?]*/)?(?i:{RUTAS_ESCANEO})[^"]*" \[Client <HOST>\]
 ignoreregex =
 datepattern = ^\[%%d/%%b/%%Y:%%H:%%M:%%S %%z\]
 """, f"jail.d/{F2B}.conf": f"""# Lo escribe servidor.py: no lo cambies a mano
