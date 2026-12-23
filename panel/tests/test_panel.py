@@ -574,6 +574,39 @@ class Principal(unittest.TestCase):
             self.assertEqual(c.get(malo).status_code, 404, malo)
 
 
+class Mapa(unittest.TestCase):
+    def setUp(self):
+        poner_catalogo()
+        self.poner(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def poner(self, fecha):
+        Path(TMP, "estado", "mapa.json").write_text(json.dumps({"fecha": fecha, "piezas": [{"id": "srv", "s": "viva", "que": ""}]}))
+
+    def test_solo_it_y_solo_en_dev(self):
+        it = cliente("henry", ["/IT"], entorno="dev")
+        self.assertIn('id="t-mapa"', it.get("/portada/").text)
+        self.assertEqual(it.get("/ajustes/mapa/datos.json").json()["piezas"][0]["s"], "viva")
+        for c in (cliente("henry", ["/IT"], entorno="pro"), cliente("ana", ["/DEV/Tareas"], entorno="dev"), cliente(entorno="dev")):
+            self.assertNotIn('id="t-mapa"', c.get("/portada/").text if c.cookies else "")
+            for f in ("datos.json", "mapa.js"):
+                self.assertEqual(c.get(f"/ajustes/mapa/{f}").status_code, 404)
+
+    def test_sin_latidos_nada_sale_bien(self):
+        self.poner("2020-01-01T00:00:00Z")
+        d = cliente("henry", ["/IT"], entorno="dev").get("/ajustes/mapa/datos.json").json()
+        self.assertTrue(d["viejo"])
+        self.assertEqual(d["piezas"][0]["s"], "sinvig")
+
+    def test_ficheros(self):
+        c = cliente("henry", ["/IT"], entorno="dev")
+        for f, t in (("vivo.js", "text/javascript"), ("mapa.css", "text/css"), ("byte.glb", "model/gltf-binary"),
+                     ("three/three.module.min.js", "text/javascript"), ("three/addons/controls/OrbitControls.js", "text/javascript")):
+            r = c.get(f"/ajustes/mapa/{f}")
+            self.assertEqual((r.status_code, r.headers["content-type"].split(";")[0]), (200, t), f)
+        for f in ("%2e%2e/app.py", "..%2fapp.py", "three", "three/LICENSE", "no.js"):
+            self.assertEqual(c.get(f"/ajustes/mapa/{f}").status_code, 404, f)
+
+
 if __name__ == "__main__":
     unittest.main()
 

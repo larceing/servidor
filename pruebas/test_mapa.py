@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""Pruebas del mapa (mapa.py), con Docker, los dominios y la red simulados."""
+import json
+import unittest
+from unittest import mock
+
+import mapa as M
+from test_servidor import Base, S
+
+MB = 1048576
+
+
+def cont(nombre, imagen="ghcr.io/yo/x:sha-abc1234", redes=None, env=(), salud="healthy", estado="running", politica="unless-stopped", puerto=None):
+    return {"Id": "id-" + nombre, "Name": "/" + nombre, "RestartCount": 0,
+            "Config": {"Image": imagen, "Env": list(env), "ExposedPorts": {f"{puerto}/tcp": {}} if puerto else None},
+            "State": {"Status": estado, "StartedAt": "2026-01-02T03:04:05Z", **({"Health": {"Status": salud}} if salud else {})},
+            "HostConfig": {"Memory": 256 * MB, "RestartPolicy": {"Name": politica}},
+            "NetworkSettings": {"Networks": {r: {"Aliases": a, "IPAddress": "172.18.0.9"} for r, a in (redes or {"proxy_default": []}).items()}}}
+
+
+CONTS = [
+    cont("proxy-npm-1", "jc21/nginx-proxy-manager:latest", salud="", puerto=81),
+    cont("entrada-dev", "nginx:1.27-alpine", salud="", puerto=80),
+    cont("servidor-panel", "servidor-panel:abc1234"),
+    cont("keycloak", "quay.io/keycloak/keycloak:26.0", {"proxy_default": [], "kc": []}, ["KC_DB_URL=jdbc:postgresql://kc-db:5432/k", "KC_DB_PASSWORD=supersecreta"], salud=""),
+    cont("kc-db-1", "postgres:16-alpine", {"kc": ["kc-db"]}),
+    cont("inventario-dev-app-1", redes={"proxy_default": ["inventario-dev", "app"]},
+         env=["APP_CLAVE=nosale", "CORREO_URL=http://usuario:clave123@correo-1:8000/x"]),
+    cont("correo-1", redes={"proxy_default": ["correo", "app"]}),
+    cont("tarea-hecha", estado="exited", politica="no"),
+    cont("viejo-1", estado="exited"),
+]
+HOSTS = [{"enabled": 1, "domain_names": ["dev.ejemplo.com"], "forward_host": "entrada-dev", "forward_port": 80},
+         {"enabled": 1, "domain_names": ["roto.ejemplo.com"], "forward_host": "app", "forward_port": 3000},
+         {"enabled": 0, "domain_names": ["apagado.ejemplo.com"], "forward_host": "x", "forward_port": 80}]
+MAQUINA = {"mem": 100, "tope": 1000, "swap": 0, "swap_tope": 100, "disco": 40, "disco_gb": (4, 10), "dias": 3, "carga": 1.5, "nucleos": 4, "reiniciar": False}
+
+
+class Montar(Base):
+    def montar(self, conts=CONTS, web=None, latido=False):
+        self.alta(keycloak={"cliente": "{ruta}-{entorno}"})
+        (S._dir_app("inventario", "dev")).mkdir(parents=True, exist_ok=True)
+        (S._dir_app("inventario", "dev") / ".env").write_text("VERSION=sha-abc1234\n")
+
+        def run(cmd, **_):
+            return " ".join(c["Id"] for c in conts) if cmd[1] == "ps" else json.dumps(conts)
+        with mock.patch.object(S, "run", run), mock.patch.object(S, "npm_token", return_value="t"), mock.patch.object(S, "_npm", return_value=HOSTS), \
+                mock.patch.object(S, "ip_servidor", return_value="1.2.3.4"), mock.patch.object(M.socket, "gethostbyname", return_value="1.2.3.4"), \
+                mock.patch.object(M, "mirar_web", return_value=web or {"codigo": 200, "ms": 5, "caduca": 60}), \
+                mock.patch.object(M, "puerto_abierto", return_value=True), mock.patch.object(M, "memoria", return_value=50), \
+                mock.patch.object(M, "maquina", return_value=MAQUINA):
+            m = M.Mapa(S)
+            d = m.latido() if latido else m.montar()
+        return d, {p["id"]: p for p in d["piezas"]}, {(x["de"], x["a"]): x for x in d["conexiones"]}
+
+    def test_piezas_y_estados(self):
+        d, p, _ = self.montar()
+        self.assertEqual((p["a:inventario@dev"]["planta"], p["a:inventario@dev"]["s"], p["a:inventario@dev"]["version"]), ("dev", "viva", "abc1234"))
+        self.assertIn("docker", p["a:inventario@dev"]["tipos"])
+        self.assertEqual(p["c:kc-db-1"]["planta"], "bd")
+        self.assertEqual(p["d:dev.ejemplo.com"]["s"], "viva")
+        self.assertNotIn("c:tarea-hecha", p)              # terminó y no tenía que seguir
+        self.assertEqual(p["c:viejo-1"]["s"], "aviso")    # debería estar en marcha
+        self.assertNotIn("d:apagado.ejemplo.com", p)
+        self.assertEqual(len(p), len(d["piezas"]))        # ningún id repetido
+
+    def test_un_dominio_que_apunta_a_un_nombre_compartido_es_un_fallo_aunque_conteste(self):
+        p = self.montar()[1]["d:roto.ejemplo.com"]
+        self.assertEqual(p["s"], "caida")
+        self.assertIn("lo comparten 2 contenedores", p["que"])
+
+    def test_quien_usa_a_quien(self):
+        lz = self.montar()[2]
+        self.assertTrue(lz["c:keycloak", "c:kc-db-1"]["corta"])
+        self.assertNotIn("corta", lz["a:inventario@dev", "c:correo-1"])
+        self.assertIn(("a:inventario@dev", "c:keycloak"), lz)
+        self.assertIn(("d:dev.ejemplo.com", "c:entrada-dev"), lz)
+
+    def test_ninguna_clave_sale_en_el_mapa(self):
+        d = self.montar(latido=True)[0]
+        for f in ("mapa.json", "mapa_historia.json"):
+            texto = (self.dir / "estado" / f).read_text()
+            for secreto in ("supersecreta", "nosale", "clave123", "usuario"):
+                self.assertNotIn(secreto, texto)
+        self.assertEqual(d["piezas"][0]["latidos"], "v")
+
+    def test_app_sin_contenedor_es_un_fallo(self):
+        p = self.montar([c for c in CONTS if c["Name"] != "/inventario-dev-app-1"])[1]
+        self.assertEqual(p["a:inventario@dev"]["s"], "caida")
+
+    def test_sin_acceso_a_npm_sigue_y_lo_dice(self):
+        m = M.Mapa(S)
+        with mock.patch.object(S, "npm_token", side_effect=S.Error("falta el acceso")), mock.patch.object(S, "ip_servidor", return_value=""):
+            m.leer_dominios()
+        self.assertIn("falta el acceso", m.nota)
+
+
+class Juzgar(unittest.TestCase):
+    C = {"estado": "running", "salud": "", "tope": 100}
+
+    def test_contenedor(self):
+        j = M.juzgar_contenedor
+        self.assertEqual(j(self.C, None, False, 5)[0], "sinvig")         # nadie lo mira: nunca «bien»
+        self.assertEqual(j(self.C, False, False, 5)[0], "sinvig")
+        self.assertEqual(j(self.C, False, True, 5)[0], "caida")          # antes contestaba
+        self.assertEqual(j(self.C, True, True, 95)[0], "aviso")          # casi sin memoria
+        self.assertEqual(j({**self.C, "salud": "unhealthy"}, None, False, 5)[0], "caida")
+        self.assertEqual(j({**self.C, "estado": "restarting"}, None, False, 5)[0], "caida")
+
+    def test_web(self):
+        j = M.juzgar_web
+        self.assertEqual(j({"codigo": 302, "caduca": 60})[0], "viva")
+        self.assertEqual(j({"codigo": 404, "caduca": 60})[0], "aviso")
+        self.assertEqual(j({"codigo": 502, "caduca": 60})[0], "caida")
+        self.assertEqual(j({"codigo": 200, "caduca": 10})[0], "aviso")
+        self.assertEqual(j({"error": "no contesta"})[0], "caida")
+
+    def test_maquina_junta_los_avisos(self):
+        s, q = M.juzgar_maquina({**MAQUINA, "swap": 99, "reiniciar": True})
+        self.assertEqual(s, "aviso")
+        self.assertIn("reserva", q)
+        self.assertIn("reinicio", q)
+
+    def test_hosts_sin_claves(self):
+        self.assertEqual(M.hosts_de(["A=postgres://u:p@base:5432/x", "DB_HOST=maria:3306", "CLAVE=hola", "X_HOST=con espacios"]), ["base", "maria"])
+
+
+class Historia(unittest.TestCase):
+    P = {"id": "x", "nombre": "X", "s": "viva", "que": ""}
+
+    def test_porcentaje_y_cambios(self):
+        h, t = {}, 1_800_000_000
+        for i, s in enumerate(["viva", "viva", "caida", "aviso", "sinvig"]):
+            h = M.apuntar(h, [{**self.P, "s": s, "que": s}], t + i * 60)
+        self.assertEqual(h["piezas"]["x"]["l"], "vvcas")
+        self.assertEqual(M.disponible(h["piezas"]["x"]["d"]), 75.0)      # lo que no se vigila no cuenta
+        self.assertEqual([c["s"] for c in h["cambios"]], ["aviso", "caida"])
+
+    def test_no_crece_sin_fin_y_marca_los_huecos(self):
+        h, t = {}, 1_800_000_000
+        for i in range(200):
+            h = M.apuntar(h, [self.P], t + i * 86400 / 4)
+        x = h["piezas"]["x"]
+        self.assertLessEqual(len(x["l"]), M.LATIDOS)
+        self.assertLessEqual(len(x["d"]), M.DIAS)
+        self.assertIn("-", x["l"])
+        self.assertEqual(M.apuntar(h, [], t)["piezas"], {})              # lo que ya no está se olvida
+
+    def test_sin_datos_no_es_cien(self):
+        self.assertIsNone(M.disponible([]))
+
+
+class Agente(Base):
+    def test_un_fallo_del_mapa_no_para_nada(self):
+        class Fin(BaseException):
+            pass
+        with mock.patch.object(M.Mapa, "latido", side_effect=ValueError("x")), mock.patch.object(M.time, "sleep", side_effect=Fin), \
+                mock.patch.object(M.threading, "Thread") as hilo, mock.patch("builtins.print") as dicho:
+            M.arrancar(S)
+            with self.assertRaises(Fin):
+                hilo.call_args.kwargs["target"]()
+        self.assertIn("mapa: ValueError", dicho.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,7 @@ Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   codigo/             este repositorio (lo actualiza el agente)
   registro/           un manifiesto por app dada de alta
   entrada/<ENT>/      la configuracion de nginx de cada entorno
-  estado/             lo que lee el panel: catalogo.json y resultados/
+  estado/             lo que lee el panel: catalogo.json, mapa.json (ver mapa.py) y resultados/
   peticiones/         lo que pide el panel (crear, dominio, grupos...)
   apps/<ruta>/<ENT>/  las apps que despliega el servidor (tipo "servidor")
   secretos/           client secrets de Keycloak creados aqui (solo root)
@@ -3145,6 +3145,9 @@ def agente() -> None:
         except Error as e:
             log(f"aviso: {que} en Nginx Proxy Manager: {e}")
     aplicar_todo()
+    if cfg().get("MAPA", "si").lower() != "no":
+        import mapa   # aqui y no arriba: servidor.py solo tambien vale (p. ej. `verificar` en el CI de una app)
+        mapa.arrancar(sys.modules[__name__])
     ultima = 0.0
     ultima_dominios = 0.0
     while True:
@@ -3434,6 +3437,7 @@ def comprobar() -> None:
             if shutil.which("docker"):
                 nginx_valida(Path(tmp))
     catalogo()
+    import mapa   # noqa: F401 - si no carga, el agente no arrancaria
     print("ok")
 
 
