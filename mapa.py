@@ -174,17 +174,23 @@ def copia_general(carpeta: str) -> dict | None:
         noches = sorted(x.name for x in d.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d", x.name))
         if not noches:
             return None
-        ficheros = {f.name: f.stat().st_size for f in (d / noches[-1]).iterdir() if f.is_file()}
         ok = d / "ULTIMA_COPIA_OK"
-        return {"noches": len(noches), "buena": ok.stat().st_mtime if ok.exists() else 0.0,
+        buena = ok.stat().st_mtime if ok.exists() else 0.0
+        # la de esta noche puede estar a medias: se mira la ultima que termino bien
+        dia = time.strftime("%Y-%m-%d", time.gmtime(buena))
+        noche = max((n for n in noches if n <= dia), default=noches[-1])
+        ficheros = {f.name: f.stat().st_size for f in (d / noche).iterdir() if f.is_file()}
+        return {"noches": len(noches), "buena": buena,
                 "ficheros": sorted(ficheros), "mb": round(sum(ficheros.values()) / 1e6)}
     except OSError:
         return None
 
 
 def en_la_general(c: dict, ficheros: list) -> bool:
-    """Si sus datos van en la copia general: su base (<contenedor>.sql...) o uno de sus volumenes."""
-    suyos = [f"{c['nombre']}.sql."] + [f"volumen-{m[1]}.tar." for m in (re.search(r"/volumes/([^/]+)/_data\Z", x) for x in c["carpetas"]) if m]
+    """Si sus datos van en la copia general: su base (<contenedor>.sql...), su
+    carpeta (<contenedor>.tar...) o uno de sus volumenes."""
+    nombres = {c["nombre"], re.sub(r"-1\Z", "", c["nombre"])}
+    suyos = [f"{n}.{t}." for n in nombres for t in ("sql", "tar")] + [f"volumen-{m[1]}.tar." for m in (re.search(r"/volumes/([^/]+)/_data\Z", x) for x in c["carpetas"]) if m]
     return any(f.startswith(s) for f in ficheros for s in suyos)
 
 
@@ -381,7 +387,15 @@ class Mapa:
             fuera.setdefault("api.github.com", set()).add(s.PANEL)
             if (s.DIR / ".cloudflare.env").exists():
                 fuera.setdefault("api.cloudflare.com", set()).add(s.PANEL)
+        almacen = self.almacen()
+        if almacen:
+            fuera.setdefault(almacen, set())   # lo usan las copias, no un contenedor
         return fuera
+
+    def almacen(self) -> str:
+        """El host donde se guardan fuera las copias cifradas, si lo hay."""
+        h = self.s._destino().get("S3_DIRECCION", "").removeprefix("https://").split("/")[0].lower()
+        return h if self.s.DOMINIO.match(h) else ""
 
     def _dns(self, dom: str) -> tuple:
         try:
@@ -552,7 +566,8 @@ class Mapa:
             if abre:
                 self.abrian.add(clave)
             pieza(f"f:{zona}", "net", "Fuera de tu servidor", zona, ["fuera"], nota, simbolo="nube",
-                  desc="Un servicio de otra empresa que usa algo de este servidor. Se deduce de su configuración, y no se ve si su cuenta o su clave van bien.", datos=[["Direcciones", ", ".join(hs)]])
+                  desc="Un servicio de otra empresa que usa algo de este servidor. Se deduce de su configuración, y no se ve si su cuenta o su clave van bien.", 
+                  datos=[["Direcciones", ", ".join(h if h != self.almacen() else zona for h in hs)]])   # la del almacen lleva el id de la cuenta
             for n in {n for h in hs for n in fuera[h]}:
                 lazo(de_cont[n], f"f:{zona}", "Pierde lo que hace con ese servicio")
 
@@ -583,11 +598,12 @@ class Mapa:
 
         # sin comprobacion propia, pero una visita de verdad por su dominio ha llegado hasta el
         estados = {p["id"]: p for p in piezas}
+        solo_it = s.solo_it_lista()   # ahi contesta el login, no lo que hay detras
         for h in self.hosts:
             d, destino = estados[f"d:{h['dom']}"], quien_es(h["host"], conts, set(npm["redes"]) if npm else None)
             if d["s"] != "viva" or len(destino) != 1:
                 continue
-            for x in (destino[0], npm):
+            for x in (npm,) if h["dom"] in solo_it else (destino[0], npm):
                 p = x and estados[de_cont[x["nombre"]]]
                 if p and p["s"] == "abre" and p["que"] == "":
                     p["s"], p["que"] = "viva", f"Contesta a las visitas de {h['dom']}"
@@ -608,7 +624,7 @@ class Mapa:
             hace = (time.time() - g["buena"]) / 3600
             pieza("cp:general", "bd", "Copias", "Copia general de cada noche", ["copia"],
                   ("viva", "") if hace < 26 else ("caida", "Hace más de un día que no termina bien" if g["buena"] else "Ninguna ha terminado bien"),
-                  corto="General", simbolo="copia", desc="Cifrada, de las bases y los datos de todo el servidor. Se queda dentro de él.",
+                  corto="General", simbolo="copia", desc="Cifrada, de las bases y los datos de todo el servidor. Aquí no se ve si además sale fuera.",
                   datos=[["Última buena", time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(g["buena"])) if g["buena"] else "Ninguna"],
                          ["Ocupa", f"{g['mb']} MB en {len(g['ficheros'])} ficheros"], ["Guarda", f"{g['noches']} noches"]])
             lazo("cp:general", "srv", "Esta noche no habría copia", corta=True)
@@ -631,6 +647,8 @@ class Mapa:
                 pieza(f"cp:{ida}@{e}", "bd", "Copias", f"Copia de {n} {e.upper()}", ["copia"], nota, corto=f"{n} {e.upper()}", simbolo="copia",
                       desc="La copia cifrada de cada noche.", datos=[["Última buena", (buena.get("fecha") or "Ninguna").replace("T", " ").replace("Z", " UTC")]])
                 lazo(f"cp:{ida}@{e}", f"a:{ida}@{e}", "No hay de qué hacer la copia")
+                if self.almacen():
+                    lazo(f"cp:{ida}@{e}", f"f:{zona_de(self.almacen())}", "La copia se queda solo en el servidor")
 
         hay = {p["id"] for p in piezas}
         return {"fecha": s.ahora(), "cada": CADA, "nota": self.nota, "plantas": PLANTAS, "tipos": TIPOS, "piezas": piezas,

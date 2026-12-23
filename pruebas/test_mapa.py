@@ -100,6 +100,24 @@ class Montar(Base):
         self.assertIn("dev.ejemplo.com", p["c:entrada-dev"]["que"])
         self.assertEqual(self.montar(web={"codigo": 502, "ms": 5, "caduca": 60})[1]["c:entrada-dev"]["s"], "abre")
 
+    def test_en_solo_it_contesta_el_login_no_la_app(self):
+        with mock.patch.object(S, "solo_it_lista", return_value={"dev.ejemplo.com": []}):
+            p = self.montar()[1]
+        self.assertEqual(p["c:entrada-dev"]["s"], "abre")
+        self.assertEqual(p["c:proxy-npm-1"]["s"], "viva")
+
+    def test_quien_entra_en_la_general(self):
+        c = {"nombre": "proxy-npm-1", "carpetas": ["/opt/x"]}
+        self.assertTrue(M.en_la_general(c, ["proxy-npm.tar.gz.gpg"]))
+        self.assertFalse(M.en_la_general(c, ["proxy-npm-otro.tar.gz.gpg"]))
+
+    def test_el_almacen_de_las_copias_sin_su_cuenta(self):
+        (self.dir / ".copias.env").write_text("S3_DIRECCION=https://cuenta123.almacen.com\nS3_CLAVE_SECRETA=supersecreta\n")
+        d, p, _ = self.montar()
+        self.assertIn("f:almacen.com", p)
+        self.assertNotIn("cuenta123", json.dumps(d))
+        self.assertNotIn("supersecreta", json.dumps(d))
+
     def test_el_contenedor_es_de_la_app_que_lo_despliega(self):
         S.guardar_registro(S.validar_manifiesto({"ruta": "aaa", "nombre": "AAA", "grupo": "AAA", "contenedor": "inventario-dev",
                                                  "despliegue": {"tipo": "ninguno"}}, "yo/x"), "yo/x")
@@ -121,6 +139,9 @@ class Montar(Base):
         self.assertEqual(p["cp:general"]["s"], "viva")
         self.assertIn(["Copia", "Entra en la general de cada noche"], p["a:inventario@dev"]["datos"])
         self.assertIn(["Copia", "No la veo en la copia general"], p["c:kc-db-1"]["datos"])
+        manana = M.time.strftime("%Y-%m-%d", M.time.gmtime(M.time.time() + 86400))
+        (d / manana).mkdir()                                              # la de ahora, a medias
+        self.assertIn(["Copia", "Entra en la general de cada noche"], self.montar()[1]["a:inventario@dev"]["datos"])
         os.utime(d / "ULTIMA_COPIA_OK", (1, 1))
         self.assertEqual(self.montar()[1]["cp:general"]["s"], "caida")
 
