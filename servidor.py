@@ -1432,6 +1432,55 @@ NPM_NO_INDEXAR = 'more_set_headers "X-Robots-Tag: noindex, nofollow";'
 NPM_NO_INDEXAR_VIEJO = 'add_header X-Robots-Tag "noindex, nofollow" always;'   # el de #27, que no llegaba
 
 
+def _npm_cambiar(h: dict, nuevo: dict, token: str) -> None:
+    """Cambia unos campos de un host; si NPM no lo acepta (deja el host caído),
+    vuelve a los de antes y no sigue con los demás."""
+    ruta = f"/api/nginx/proxy-hosts/{int(h['id'])}"
+    r = _npm("PUT", ruta, nuevo, token=token) or {}
+    if (r.get("meta") or {}).get("nginx_online") is False:
+        antes = {"advanced_config": h.get("advanced_config") or "", "ssl_forced": bool(h.get("ssl_forced"))}
+        _npm("PUT", ruta, {k: antes[k] for k in nuevo}, token=token)
+        raise Error(f"{', '.join(h.get('domain_names') or [])}: Nginx Proxy Manager no acepta el cambio "
+                    f"({str((r.get('meta') or {}).get('nginx_err') or '')[:200]}); vuelto a lo de antes")
+
+
+# HSTS: el navegador entra siempre por HTTPS durante ese tiempo, y lo recuerda aunque
+# se quite. Por eso empieza corto, y sin includeSubDomains ni preload. more_set_headers
+# cambia la que mande la app: sale una sola, no dos con valores distintos.
+HSTS_POR_DEFECTO = 604800          # una semana
+HSTS_LINEA = re.compile(r'^\s*more_set_headers "Strict-Transport-Security: max-age=\d+";\s*$')
+
+
+def linea_hsts(c: dict) -> str:
+    valor = c.get("HSTS_SEGUNDOS") or str(HSTS_POR_DEFECTO)
+    if not re.fullmatch(r"\d{1,8}", valor):
+        raise Error(f"HSTS_SEGUNDOS no válido: '{valor}' (segundos; 0 para que los navegadores lo olviden)")
+    return f'more_set_headers "Strict-Transport-Security: max-age={int(valor)}";'
+
+
+def npm_https() -> int:
+    """En cada host de Nginx Proxy Manager con certificado: http:// lleva siempre a
+    https:// (si no, se puede llegar al login sin cifrar) y HSTS. El HSTS que ya venga
+    puesto a mano o con el botón de NPM se deja. Devuelve cuántos cambia."""
+    linea = linea_hsts(cfg())
+    token = npm_token()
+    hechos = 0
+    for h in _npm("GET", "/api/nginx/proxy-hosts", token=token):
+        if not h.get("enabled", True) or not h.get("certificate_id"):
+            continue
+        nuevo = {} if h.get("ssl_forced") else {"ssl_forced": True}
+        antes = h.get("advanced_config") or ""
+        resto = "\n".join(l for l in antes.splitlines() if not HSTS_LINEA.match(l))
+        if not (h.get("hsts_enabled") or linea in antes.splitlines() or "strict-transport-security" in resto.lower()):
+            nuevo["advanced_config"] = (resto.rstrip("\n") + "\n" if resto.strip() else "") + linea
+        if nuevo:
+            _npm_cambiar(h, nuevo, token)
+            log(f"{', '.join(h.get('domain_names') or [])}: siempre por HTTPS")
+            hechos += 1
+    log(f"Nginx Proxy Manager: HTTPS obligatorio y HSTS, {hechos} host(s) cambiados")
+    return hechos
+
+
 def npm_no_indexar_internos() -> int:
     """Los hosts de Nginx Proxy Manager del dominio del servidor (Keycloak, n8n,
     demos…) mandan X-Robots-Tag: noindex. Solo los que cuelgan del dominio interno:
@@ -1450,12 +1499,7 @@ def npm_no_indexar_internos() -> int:
         if "X-Robots-Tag" in extra:   # ya lo resuelve a su manera: no se toca
             continue
         nuevo = (extra.rstrip("\n") + "\n" if extra.strip() else "") + NPM_NO_INDEXAR
-        r = _npm("PUT", f"/api/nginx/proxy-hosts/{int(h['id'])}", {"advanced_config": nuevo}, token=token) or {}
-        if (r.get("meta") or {}).get("nginx_online") is False:
-            # NPM no acepta la config (deja el host caído): se vuelve a la de antes y no se sigue
-            _npm("PUT", f"/api/nginx/proxy-hosts/{int(h['id'])}", {"advanced_config": antes}, token=token)
-            raise Error(f"{', '.join(doms)}: Nginx Proxy Manager no acepta la cabecera "
-                        f"({str((r.get('meta') or {}).get('nginx_err') or '')[:200]}); vuelto a lo de antes")
+        _npm_cambiar(h, {"advanced_config": nuevo}, token)
         log(f"{', '.join(doms)}: fuera de los buscadores (X-Robots-Tag en Nginx Proxy Manager)")
         hechos += 1
     log(f"Nginx Proxy Manager: {hechos} host(s) de {dominio_interno(c)} puestos fuera de los buscadores")
@@ -1467,7 +1511,7 @@ def npm_proxy_host(dom: str, host: str, puerto: int) -> None:
     if npm_host(dom, token):
         log(f"{dom} ya estaba en Nginx Proxy Manager")
         return
-    extra = "proxy_buffer_size 128k;\nproxy_buffers 4 256k;"
+    extra = "proxy_buffer_size 128k;\nproxy_buffers 4 256k;\n" + linea_hsts(cfg())
     if es_interno(cfg(), dom):
         extra += "\n" + NPM_NO_INDEXAR
     _npm("POST", "/api/nginx/proxy-hosts", {
@@ -2281,10 +2325,11 @@ def sincronizar_dominio(ida: str, primera: bool = False) -> dict:
             aplicar_entrada("pro")
         guardar_registro(m, datos.get("repo", ""), datos.get("origen", "panel"), npm_antes=antes)
         log(f"{dom} iba a {antes['host']}:{antes['puerto']} (no se toca; «Quitar su dominio» vuelve ahí)")
-    try:
-        npm_no_indexar_internos()
-    except Error as e:
-        log(f"aviso: noindex en Nginx Proxy Manager: {e}")
+    for que, poner in (("noindex", npm_no_indexar_internos), ("HTTPS", npm_https)):
+        try:
+            poner()
+        except Error as e:
+            log(f"aviso: {que} en Nginx Proxy Manager: {e}")
     log("4/4 Keycloak")
     try:
         kc_entrar()
@@ -2678,10 +2723,11 @@ def agente() -> None:
             login_y_movil_de(ida)
     except Error as e:
         log(f"aviso: login de Keycloak: {e}")
-    try:
-        npm_no_indexar_internos()
-    except Error as e:
-        log(f"aviso: noindex en Nginx Proxy Manager: {e}")
+    for que, poner in (("noindex", npm_no_indexar_internos), ("HTTPS", npm_https)):
+        try:
+            poner()
+        except Error as e:
+            log(f"aviso: {que} en Nginx Proxy Manager: {e}")
     aplicar_todo()
     ultima = 0.0
     ultima_dominios = 0.0

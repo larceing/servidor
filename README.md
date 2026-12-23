@@ -221,6 +221,11 @@ sistema (p. ej. el editor de n8n): Ajustes → *Solo IT* → dominio y rutas abi
   `fail2ban-client set servidor-escaneos unbanip <IP>`. Tras añadir un dominio nuevo,
   `servidor escaneos poner` otra vez para que lea también su registro. Marcha atrás:
   `servidor escaneos quitar`.
+- **Siempre por HTTPS**: al arrancar, el agente deja todos los hosts de Nginx Proxy Manager con
+  certificado de forma que `http://` lleve a `https://`, y les pone HSTS (sustituye al que mande
+  la app). `HSTS_SEGUNDOS` en `servidor.env`: por
+  defecto 604800 (una semana). Los navegadores lo recuerdan ese tiempo aunque se quite; `0`
+  les dice que lo olviden. Tras cambiarlo, `systemctl restart servidor-agente`.
 - **Registros**: los contenedores que crea el servidor guardan como mucho 50 MB cada uno
   (5 ficheros de 10 MB) desde la próxima vez que se creen. Los accesos los guarda Nginx
   Proxy Manager, con la IP de cada visitante, 4 semanas.
@@ -231,7 +236,7 @@ La escribe `instalar`. `DOMINIO_DEV`, `DOMINIO_PRO`, `KEYCLOAK_ISSUER`,
 `KEYCLOAK_CLIENTE`/`KEYCLOAK_SECRETO` (cliente de la portada), `GRUPO_IT`, `RED_PROXY`,
 `ENTORNOS_GESTIONADOS`, `AJUSTES_EN` (dónde está Ajustes: PRO), `LEGADO` (la entrada de
 antes, cuyas rutas se siguen copiando hasta que cada app tenga su manifiesto),
-`PANEL_CLAVE`, `LIMITES_EN`, `IPS_PERMITIDAS` y `LOGS_PROXY` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
+`PANEL_CLAVE`, `LIMITES_EN`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS` y `LOGS_PROXY` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
 Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servicio del realm
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.

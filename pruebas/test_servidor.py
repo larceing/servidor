@@ -310,6 +310,49 @@ class Entrada(Base):
         # el add_header de antes (que NPM anulaba) se cambia por more_set_headers
         self.assertEqual(puestos["/api/nginx/proxy-hosts/5"]["advanced_config"], mas)
 
+    def _hsts(self, hosts, respuesta=None):
+        puestos = []
+
+        def falso(metodo, ruta, datos=None, token=""):
+            if metodo == "GET":
+                return hosts
+            puestos.append((ruta.rsplit("/", 1)[-1], datos))
+            return respuesta or {}
+        with mock.patch.object(S, "_npm", side_effect=falso), mock.patch.object(S, "npm_token", return_value="t"):
+            try:
+                S.npm_https()
+            except S.Error:
+                puestos.append("error")
+        return puestos
+
+    def test_https_obligatorio_y_hsts_donde_hay_certificado(self):
+        ssl = {"certificate_id": 3, "ssl_forced": True, "enabled": True}
+        linea = 'more_set_headers "Strict-Transport-Security: max-age=604800";'
+        hosts = [
+            {**ssl, "id": 1, "advanced_config": "proxy_buffer_size 128k;"},
+            {**ssl, "id": 2, "advanced_config": linea},
+            {**ssl, "id": 3, "advanced_config": 'x;\nmore_set_headers "Strict-Transport-Security: max-age=60";'},
+            {**ssl, "id": 4, "advanced_config": 'add_header Strict-Transport-Security "max-age=9" always;'},
+            {**ssl, "id": 5, "hsts_enabled": True},
+            {**ssl, "id": 6, "ssl_forced": False},
+            {**ssl, "id": 8, "enabled": False},
+            {**ssl, "id": 7, "certificate_id": 0},
+        ]
+        self.assertEqual(self._hsts(hosts), [
+            ("1", {"advanced_config": "proxy_buffer_size 128k;\n" + linea}), ("3", {"advanced_config": "x;\n" + linea}),
+            ("6", {"ssl_forced": True, "advanced_config": linea})])
+
+    def test_hsts_vuelve_atras_si_npm_no_lo_acepta(self):
+        h = {"id": 1, "certificate_id": 3, "ssl_forced": False, "advanced_config": "x;", "domain_names": ["a.b"]}
+        puestos = self._hsts([h, {**h, "id": 2}], {"meta": {"nginx_online": False}})
+        self.assertEqual(puestos[1:], [("1", {"ssl_forced": False, "advanced_config": "x;"}), "error"])   # y el segundo no se toca
+
+    def test_hsts_segundos(self):
+        self.assertIn("max-age=0\"", S.linea_hsts({"HSTS_SEGUNDOS": "0"}))
+        for malo in ("1 dia", "-1", "9\";x"):
+            with self.assertRaises(S.Error):
+                S.linea_hsts({"HSTS_SEGUNDOS": malo})
+
     def test_buscadores_tiene_que_ser_si_o_no(self):
         with self.assertRaises(S.Error):
             S.validar_manifiesto({"ruta": "crm", "buscadores": "no"})
