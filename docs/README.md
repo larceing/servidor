@@ -72,7 +72,8 @@ programa (Claude) ──► /ajustes/api/v1/ con una clave ──► lo mismo qu
 
 Todo vive en el servidor en `/opt/apps/servidor/` (ver el docstring de
 `servidor.py`): `servidor.env`, `registro/` (un JSON por app dada de alta),
-`entrada/<ENT>/`, `estado/`, `peticiones/`, `apps/<id>/<ENT>/`, `secretos/`.
+`entrada/<ENT>/`, `estado/`, `peticiones/`, `apps/<id>/<ENT>/`, `secretos/`,
+`copias/<id>/<ENT>/` (cifradas; ver «Copias cifradas de cada noche» en el [README](../README.md)).
 
 ## Nombres: rutas, grupos y contenedores
 

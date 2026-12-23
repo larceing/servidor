@@ -471,9 +471,11 @@ def tarjetas(cat: dict) -> list:
         if d["tipo"] == "servidor":
             vs = t.get("versiones", {})
             est = t.get("estandar_estado") or {}
+            cop = t.get("copias_estado") or {}
             for e in t["entornos"]:
                 e["version"] = e["version"] or vs.get(e["nombre"], "")
                 e["estandar"] = est.get(e["nombre"]) or {}
+                e["copia"] = cop.get(e["nombre"])   # None: no tiene copias cada noche
         t["version_dev"] = next((e["version"] for e in t["entornos"] if e["nombre"] == "dev"), "")
         t["version_pro"] = next((e["version"] for e in t["entornos"] if e["nombre"] == "pro"), "")
         # lo que GitHub esta desplegando (no las pruebas de un PR)
