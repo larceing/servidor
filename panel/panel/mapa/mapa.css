@@ -1,5 +1,5 @@
 /* El mapa. Usa los colores del portal (--texto, --tarjeta…) y añade los de los estados. */
-.mapa{color-scheme:light dark;--alto:900px;--viva:light-dark(#1e8a63,#5bd3a0);--aviso:light-dark(#9a5a00,#f2b45c);--caida:light-dark(#b3302a,#ff8a80);--sinvig:light-dark(#7a8490,#8b95a1);--escena:light-dark(#e2eaf2,#0c1117);--losa:light-dark(#ffffff,#1d2530);--zona:light-dark(#1d4f7a,#5c9bd1);--linea:light-dark(#8796a6,#53606e);--ficha:light-dark(#ffffff,#e9eef4);
+.mapa{color-scheme:light dark;--alto:900px;--viva:light-dark(#1e8a63,#5bd3a0);--aviso:light-dark(#9a5a00,#f2b45c);--caida:light-dark(#b3302a,#ff8a80);--abre:light-dark(#2f7890,#7cc4dc);--sinvig:light-dark(#7a8490,#8b95a1);--escena:light-dark(#e2eaf2,#0c1117);--losa:light-dark(#ffffff,#1d2530);--zona:light-dark(#1d4f7a,#5c9bd1);--linea:light-dark(#8796a6,#53606e);--ficha:light-dark(#ffffff,#e9eef4);
  display:grid;grid-template-columns:minmax(0,1fr) 340px;border:1px solid var(--borde);border-radius:14px;overflow:hidden;background:var(--tarjeta)}
 .mapa *{min-width:0}
 .mapa button{font:inherit;color:inherit;background:var(--tarjeta);border:1px solid var(--borde);border-radius:10px;min-height:44px;padding:4px 14px;cursor:pointer}
@@ -38,7 +38,7 @@
 .m-tipos{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;padding:12px 18px;border-bottom:1px solid var(--borde)}
 .m-tipos button{text-align:left;padding:8px 12px;line-height:1.3}.m-tipos b{font-size:22px;margin-right:3px}.m-tipos small{display:block;font-size:13px;font-weight:400;opacity:.8}
 .m-barra{display:flex;gap:2px;height:6px;margin:6px 0 4px}.m-barra i{border-radius:3px;min-width:5px}
-.m-barra .viva,.m-et.viva{background:var(--viva)}.m-barra .aviso,.m-et.aviso{background:var(--aviso)}.m-barra .caida,.m-et.caida{background:var(--caida)}.m-barra .sinvig,.m-et.sinvig{background:var(--sinvig)}
+.m-barra .viva,.m-et.viva{background:var(--viva)}.m-barra .aviso,.m-et.aviso{background:var(--aviso)}.m-barra .caida,.m-et.caida{background:var(--caida)}.m-barra .abre,.m-et.abre{background:var(--abre)}.m-barra .sinvig,.m-et.sinvig{background:var(--sinvig)}
 .m-filtros{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;padding:10px 18px;border-bottom:1px solid var(--borde)}.m-filtros input{flex:1 1 220px}
 .m-vista{display:flex;margin-left:auto}.m-vista button{border-radius:0}.m-vista button:first-child{border-radius:10px 0 0 10px}.m-vista button:last-child{border-radius:0 10px 10px 0}.m-vista button+button{border-left:0}
 .m-plantas{position:absolute;left:12px;top:12px;z-index:2;flex-wrap:wrap}
@@ -49,7 +49,7 @@
 .m-et{display:inline-block;color:var(--tarjeta);border-radius:6px;padding:1px 8px;font-weight:600;white-space:nowrap}
 .m-nota{margin:0;padding:10px 16px;color:var(--suave);border-bottom:1px solid var(--borde)}
 .m-lat{list-style:none;margin:0;padding:0}.m-lat button{display:grid;grid-template-columns:104px minmax(0,1.1fr) minmax(0,1.6fr) 74px 74px;gap:12px;align-items:center;width:100%;text-align:left;border:0;border-radius:0;border-bottom:1px solid var(--borde);padding:6px 16px}.m-lat button:hover{background:var(--hover)}.m-lat .num{text-align:right}
-.m-tira{display:flex;gap:3px;height:24px}.m-tira i{flex:1;border-radius:3px;background:var(--viva)}.m-tira .caida{background:var(--caida)}.m-tira .aviso{background:var(--aviso)}.m-tira .sinvig{background:var(--borde)}
+.m-tira{display:flex;gap:3px;height:24px}.m-tira i{flex:1;border-radius:3px;background:var(--viva)}.m-tira .caida{background:var(--caida)}.m-tira .aviso{background:var(--aviso)}.m-tira .abre{background:var(--abre)}.m-tira .sinvig{background:var(--borde)}
 @media(max-width:600px){.m-lat button{grid-template-columns:auto minmax(0,1fr) auto}.m-latc,.m-lat .mes{display:none!important}.m-lat b{overflow-wrap:anywhere}.m-tira{grid-column:1/-1;grid-row:2;gap:2px}}
 .m-panel dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:12px 0;font-size:14px}.m-panel dt{color:var(--suave)}.m-panel dd{margin:0;overflow-wrap:anywhere}
 @media(max-width:860px){.mapa{display:block}.mapa{--alto:860px}.m-panel{height:auto;min-height:0;border:0;border-top:1px solid var(--borde)}.m-tipos{grid-template-columns:repeat(2,minmax(0,1fr))}.m-tipos,.m-filtros{padding-inline:12px}.m-plantas button{padding-inline:9px}}

@@ -270,13 +270,18 @@ por ahora, solo en la portada de DEV** (`MAPA_EN` en `panel/panel/app.py`), aunq
 - Mira la salud de cada contenedor (si no tiene, si contesta en su puerto), cada dominio como un
   visitante (DNS, certificado, respuesta), la memoria, el disco y las copias. Un dominio que apunta a un
   nombre de red que comparten **varios contenedores** es un fallo aunque conteste: abriría una app al azar.
-- Lo que nadie comprueba sale «Sin vigilar», nunca «Bien». Si el agente deja de mandar latidos más de 5
+- «Bien» es que se ha comprobado (su propia comprobación, o una visita de verdad por su dominio). Si solo
+  se sabe que su puerto abre, sale «Solo contesta»; si no se sabe nada, «Sin vigilar». Si el agente deja de mandar latidos más de 5
   minutos, todo pasa a «Sin vigilar».
 - «Quién usa a quién» sale del nombre de host que hay en la configuración de cada contenedor. Solo se guarda
   ese nombre: ninguna variable ni clave llega a `estado/mapa.json`.
 - Historia en `estado/mapa_historia.json`: la última hora latido a latido, 24 horas y 30 días en porcentaje,
   y los últimos 40 cambios. Un latido por minuto no ve una caída de segundos, y si se cae el servidor
   entero el mapa tampoco se ve: para eso hace falta un vigilante fuera.
+- También busca las bases que van dentro de las apps (SQLite y Postgres: motor, nombre y tamaño, nunca su
+  contenido) y los servicios de fuera que salen en la configuración. Un servicio que solo esté en el código no sale.
+- La copia general del servidor, si la hay: `COPIA_GENERAL` (por defecto `/opt/copias/datos`), con una carpeta
+  `AAAA-MM-DD` por noche y `ULTIMA_COPIA_OK`, que su script reescribe solo cuando no ha fallado nada.
 - `MAPA=no` en `servidor.env` (y reiniciar `servidor-agente`) lo apaga.
 - El dibujo 3D usa three.js 0.170.0 (licencia MIT), copiado en `panel/panel/mapa/three/`: no se pide nada a otras webs.
 
@@ -286,7 +291,7 @@ La escribe `instalar`. `DOMINIO_DEV`, `DOMINIO_PRO`, `KEYCLOAK_ISSUER`,
 `KEYCLOAK_CLIENTE`/`KEYCLOAK_SECRETO` (cliente de la portada), `GRUPO_IT`, `RED_PROXY`,
 `ENTORNOS_GESTIONADOS`, `AJUSTES_EN` (dónde está Ajustes: PRO), `LEGADO` (la entrada de
 antes, cuyas rutas se siguen copiando hasta que cada app tenga su manifiesto),
-`PANEL_CLAVE`, `LIMITES_EN`, `MAPA`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS`, `LOGS_PROXY`, `COPIAS_CLAVE_PUBLICA`, `COPIAS_HORA` y `COPIAS_DIAS` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
+`PANEL_CLAVE`, `LIMITES_EN`, `MAPA`, `COPIA_GENERAL`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS`, `LOGS_PROXY`, `COPIAS_CLAVE_PUBLICA`, `COPIAS_HORA` y `COPIAS_DIAS` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
 Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servicio del realm
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.

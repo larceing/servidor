@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Pruebas del mapa (mapa.py), con Docker, los dominios y la red simulados."""
 import json
+import os
 import unittest
 from unittest import mock
 
@@ -11,7 +12,7 @@ MB = 1048576
 
 
 def cont(nombre, imagen="ghcr.io/yo/x:sha-abc1234", redes=None, env=(), salud="healthy", estado="running", politica="unless-stopped", puerto=None):
-    return {"Id": "id-" + nombre, "Name": "/" + nombre, "RestartCount": 0,
+    return {"Id": "id-" + nombre, "Name": "/" + nombre, "RestartCount": 0, "Image": "img", "Mounts": [{"Type": "volume", "Source": f"/x/volumes/{nombre}_datos/_data"}],
             "Config": {"Image": imagen, "Env": list(env), "ExposedPorts": {f"{puerto}/tcp": {}} if puerto else None},
             "State": {"Status": estado, "StartedAt": "2026-01-02T03:04:05Z", **({"Health": {"Status": salud}} if salud else {})},
             "HostConfig": {"Memory": 256 * MB, "RestartPolicy": {"Name": politica}},
@@ -25,7 +26,8 @@ CONTS = [
     cont("keycloak", "quay.io/keycloak/keycloak:26.0", {"proxy_default": [], "kc": []}, ["KC_DB_URL=jdbc:postgresql://kc-db:5432/k", "KC_DB_PASSWORD=supersecreta"], salud=""),
     cont("kc-db-1", "postgres:16-alpine", {"kc": ["kc-db"]}),
     cont("inventario-dev-app-1", redes={"proxy_default": ["inventario-dev", "app"]},
-         env=["APP_CLAVE=nosale", "CORREO_URL=http://usuario:clave123@correo-1:8000/x"]),
+         env=["APP_CLAVE=nosale", "CORREO_URL=http://usuario:clave123@correo-1:8000/x",
+              "WEB=https://de-la-imagen.org/x", "PAGOS=https://u:clave123@api.pagos.com/v1", "RESEND_API_KEY=clave123"]),
     cont("correo-1", redes={"proxy_default": ["correo", "app"]}),
     cont("tarea-hecha", estado="exited", politica="no"),
     cont("viejo-1", estado="exited"),
@@ -43,6 +45,8 @@ class Montar(Base):
         (S._dir_app("inventario", "dev") / ".env").write_text("VERSION=sha-abc1234\n")
 
         def run(cmd, **_):
+            if cmd[1] == "image":
+                return json.dumps([{"Id": "img", "Config": {"Env": ["WEB=https://de-la-imagen.org/x"]}}])
             return " ".join(c["Id"] for c in conts) if cmd[1] == "ps" else json.dumps(conts)
         with mock.patch.object(S, "run", run), mock.patch.object(S, "npm_token", return_value="t"), mock.patch.object(S, "_npm", return_value=HOSTS), \
                 mock.patch.object(S, "ip_servidor", return_value="1.2.3.4"), mock.patch.object(M.socket, "gethostbyname", return_value="1.2.3.4"), \
@@ -84,6 +88,55 @@ class Montar(Base):
                 self.assertNotIn(secreto, texto)
         self.assertEqual(d["piezas"][0]["latidos"], "v")
 
+    def test_servicios_de_fuera(self):
+        _, p, lz = self.montar()
+        self.assertEqual({i for i in p if i.startswith("f:")}, {"f:pagos.com", "f:resend.com", "f:github.com"})
+        self.assertEqual(p["f:pagos.com"]["s"], "abre")
+        self.assertIn(("a:inventario@dev", "f:resend.com"), lz)
+
+    def test_solo_contesta_no_es_bien_salvo_que_llegue_una_visita(self):
+        p = self.montar()[1]
+        self.assertEqual(p["c:entrada-dev"]["s"], "viva")            # dev.ejemplo.com llega hasta ella
+        self.assertIn("dev.ejemplo.com", p["c:entrada-dev"]["que"])
+        self.assertEqual(self.montar(web={"codigo": 502, "ms": 5, "caduca": 60})[1]["c:entrada-dev"]["s"], "abre")
+
+    def test_el_contenedor_es_de_la_app_que_lo_despliega(self):
+        S.guardar_registro(S.validar_manifiesto({"ruta": "aaa", "nombre": "AAA", "grupo": "AAA", "contenedor": "inventario-dev",
+                                                 "despliegue": {"tipo": "ninguno"}}, "yo/x"), "yo/x")
+        _, p, lz = self.montar()
+        self.assertEqual(p["a:inventario@dev"]["version"], "abc1234")
+        self.assertEqual(p["a:aaa@dev"]["version"], "")
+        self.assertIn(("a:aaa@dev", "a:inventario@dev"), lz)
+
+    def test_copia_general(self):
+        d = self.tmp / "copias"
+        for n in ("2026-01-01", "2026-01-02"):
+            (d / n).mkdir(parents=True)
+        (d / "2026-01-02" / "volumen-inventario-dev-app-1_datos.tar.gz.gpg").write_text("x")
+        with (self.dir / "servidor.env").open("a") as f:
+            f.write(f"COPIA_GENERAL={d}\n")
+        self.assertEqual(self.montar()[1]["cp:general"]["s"], "caida")   # nunca ha terminado bien
+        (d / "ULTIMA_COPIA_OK").write_text("x")
+        p = self.montar()[1]
+        self.assertEqual(p["cp:general"]["s"], "viva")
+        self.assertIn(["Copia", "Entra en la general de cada noche"], p["a:inventario@dev"]["datos"])
+        self.assertIn(["Copia", "No la veo en la copia general"], p["c:kc-db-1"]["datos"])
+        os.utime(d / "ULTIMA_COPIA_OK", (1, 1))
+        self.assertEqual(self.montar()[1]["cp:general"]["s"], "caida")
+
+    def test_bases_dentro(self):
+        v = self.tmp / "v"
+        (v / "pg" / "base" / "1").mkdir(parents=True)
+        for f in ("pg/PG_VERSION", "pg/base/1/PG_VERSION"):
+            (v / f).write_text("17")
+        (v / "app.db").write_bytes(b"SQLite format 3\0" + b"x" * 84)
+        (v / "app.db-wal").write_bytes(b"x" * 1_000_000)
+        (v / "otra.db").write_text("no es una base")
+        (v / "enlace.db").symlink_to(v / "app.db")
+        b = M.bases_dentro([str(v), "/no/existe"])
+        self.assertEqual(sorted((x["motor"], x["nombre"]) for x in b), [("Postgres", ""), ("SQLite", "app.db")])
+        self.assertAlmostEqual(next(x["mb"] for x in b if x["nombre"]), 1.0, places=2)
+
     def test_app_sin_contenedor_es_un_fallo(self):
         p = self.montar([c for c in CONTS if c["Name"] != "/inventario-dev-app-1"])[1]
         self.assertEqual(p["a:inventario@dev"]["s"], "caida")
@@ -102,6 +155,8 @@ class Juzgar(unittest.TestCase):
         j = M.juzgar_contenedor
         self.assertEqual(j(self.C, None, False, 5)[0], "sinvig")         # nadie lo mira: nunca «bien»
         self.assertEqual(j(self.C, False, False, 5)[0], "sinvig")
+        self.assertEqual(j(self.C, True, True, 5)[0], "abre")
+        self.assertIn("(3000)", j({**self.C, "puertos": [3000]}, False, False, 5)[1])
         self.assertEqual(j(self.C, False, True, 5)[0], "caida")          # antes contestaba
         self.assertEqual(j(self.C, True, True, 95)[0], "aviso")          # casi sin memoria
         self.assertEqual(j({**self.C, "salud": "unhealthy"}, None, False, 5)[0], "caida")
