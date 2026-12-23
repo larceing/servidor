@@ -21,6 +21,8 @@ Corre en el servidor como root:
   servidor actualizar             busca ya una version nueva de este repo
   servidor comprobar              prueba que este codigo funciona (sin tocar nada)
   servidor verificar URL [VER]    comprueba el estandar en una app (la que sea, donde sea)
+  servidor escaneos poner|quitar|estado   bloquea solo (fail2ban) las IP que buscan
+                                  ficheros de ataque; vale para DEV y PRO a la vez
 
 Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   servidor.env        configuracion (dominios, Keycloak, red...), la escribe instalar
@@ -38,6 +40,7 @@ import base64
 import datetime as _dt
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -161,6 +164,8 @@ def cfg() -> dict:
     c.setdefault("KEYCLOAK_CONTENEDOR", "keycloak")
     gest = [e for e in c.get("ENTORNOS_GESTIONADOS", "").replace(",", " ").split() if e in ENTORNOS]
     c["_gestionados"] = gest
+    # donde se limitan las peticiones por IP: DEV mientras no se diga otra cosa ("dev pro", o "no")
+    c["_limites"] = [e for e in c.get("LIMITES_EN", "dev").replace(",", " ").split() if e in ENTORNOS]
     if c.get("AJUSTES_EN") not in ENTORNOS:
         c["AJUSTES_EN"] = "pro" if "pro" in gest else (gest[0] if gest else "pro")
     return c
@@ -517,6 +522,50 @@ CABECERAS = """  proxy_http_version 1.1;
 NO_INDEXAR = '  add_header X-Robots-Tag "noindex, nofollow" always;\n'
 
 
+# Peticiones por IP. Holgado a proposito: una oficina entera sale por una sola IP
+# y una pagina pide decenas de ficheros de golpe. Frena rafagas, no personas.
+LIMITE_GENERAL = ("30r/s", 300)
+LIMITE_ACCESO = ("2r/s", 40)       # las rutas de entrar
+RUTAS_ACCESO = "entrar|login|acceso|auth|token|sesion"
+
+
+def conf_limites() -> str:
+    """Limite de peticiones por IP, para todo lo que sirve la entrada (429 si se pasa).
+    La IP es la que ve Nginx Proxy Manager (X-Real-IP, que el siempre reescribe): el
+    X-Forwarded-For lo puede empezar el visitante. Lo que venga con una IP privada
+    (otro contenedor, o el proxy si no dijera quien es) no se limita: si no, todos los
+    visitantes contarian como uno."""
+    (ritmo, rafaga), (ritmo_acceso, rafaga_acceso) = LIMITE_GENERAL, LIMITE_ACCESO
+    return f"""# Limite de peticiones por IP (lo escribe servidor.py; LIMITES_EN en servidor.env)
+set_real_ip_from 10.0.0.0/8;
+set_real_ip_from 172.16.0.0/12;
+set_real_ip_from 192.168.0.0/16;
+real_ip_header X-Real-IP;
+geo $ip_privada {{
+  default 0;
+  127.0.0.0/8 1;
+  10.0.0.0/8 1;
+  172.16.0.0/12 1;
+  192.168.0.0/16 1;
+  ::1/128 1;
+  fc00::/7 1;
+}}
+map $ip_privada $limite_general {{
+  0 $binary_remote_addr;
+  default "";
+}}
+map $uri $limite_acceso {{
+  "~*/({RUTAS_ACCESO})(/|$)" $limite_general;
+  default "";
+}}
+limit_req_zone $limite_general zone=general:5m rate={ritmo};
+limit_req_zone $limite_acceso zone=acceso:5m rate={ritmo_acceso};
+limit_req zone=general burst={rafaga} nodelay;
+limit_req zone=acceso burst={rafaga_acceso} nodelay;
+limit_req_status 429;
+"""
+
+
 def conf_default(ent: str) -> str:
     """La portada (/) y Ajustes (/ajustes/) van al panel; X-Entorno la pone
     esta entrada (el navegador no puede cambiarla). Cada app, en su ruta."""
@@ -693,6 +742,8 @@ def ficheros_entrada(ent: str) -> dict:
     """Todo lo que lleva la carpeta entrada/<ENT>/: {camino relativo: texto}."""
     reg = registro()
     f = {"default.conf": conf_default(ent), "html/no-disponible.html": pagina_no_disponible(ent)}
+    if ent in cfg()["_limites"]:
+        f["00-limites.conf"] = conf_limites()
     for ida, datos in reg.items():
         m = datos["manifiesto"]
         if m.get("principal"):
@@ -771,13 +822,21 @@ def aplicar_entrada(ent: str, forzar_recarga: bool = False) -> bool:
     return True
 
 
+# Sin esto Docker guarda los registros de cada contenedor sin limite de tamano.
+# Se nota cuando el contenedor se vuelve a crear (al desplegar), no antes.
+REGISTROS = """    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "5"}
+"""
+
+
 def compose_entrada(c: dict) -> Path:
     servicios = "".join(f"""  {ent}:
     image: {IMAGEN_NGINX}
     container_name: entrada-{ent}
     restart: unless-stopped
     mem_limit: 64m
-    volumes:
+{REGISTROS}    volumes:
       - ./{ent}:/etc/nginx/conf.d:ro
     networks:
       proxy:
@@ -794,6 +853,88 @@ networks:
     external: true
 """)
     return p
+
+
+# ── bloqueo automatico de escaneos (fail2ban) ────────────────────────────────
+# Lee los registros de acceso de Nginx Proxy Manager, que es el mismo para DEV y
+# PRO: por eso no se pone solo, hay que pedirlo (servidor escaneos poner).
+
+FAIL2BAN = Path("/etc/fail2ban")
+F2B = "servidor-escaneos"
+LOGS_PROXY = "/opt/apps/proxy/data/logs"
+REDES_PROPIAS = "127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+# lo que nadie pide navegando. Solo en el camino, no en los parametros
+RUTAS_ESCANEO = (r"\.(?:env|git|aws|ssh|svn|hg|htpasswd|vscode)\b|wp-login\.php|wp-admin\b|wp-config|"
+                 r"xmlrpc\.php|wlwmanifest\.xml|phpmyadmin\b|phpinfo|vendor/phpunit|cgi-bin/")
+
+
+def conf_escaneos(c: dict) -> dict:
+    """{fichero: texto} para fail2ban. Se corta en DOCKER-USER, por donde pasa lo que
+    va a los contenedores (las reglas de ufw no lo ven), y solo 80 y 443: el SSH no
+    se toca nunca, asi que un bloqueo no deja a nadie sin entrar al servidor."""
+    permitidas = c.get("IPS_PERMITIDAS", "").replace(",", " ").split()
+    for ip in permitidas:
+        try:
+            ipaddress.ip_network(ip, strict=False)
+        except ValueError:
+            raise Error(f"IPS_PERMITIDAS: '{ip}' no es una IP ni una red") from None
+    logs = c.get("LOGS_PROXY") or LOGS_PROXY
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", logs):
+        raise Error(f"LOGS_PROXY no válido: '{logs}'")
+    return {f"filter.d/{F2B}.conf": rf"""# Lo escribe servidor.py: no lo cambies a mano
+[Definition]
+failregex = ^\s*\S+ \S+ (?!2|304)\d{{3}} - \S+ \S+ \S+ "/(?i:[^"?]*/)?(?i:{RUTAS_ESCANEO})[^"]*" \[Client <HOST>\]
+ignoreregex =
+datepattern = ^\[%%d/%%b/%%Y:%%H:%%M:%%S %%z\]
+""", f"jail.d/{F2B}.conf": f"""# Lo escribe servidor.py: no lo cambies a mano
+[sshd]
+# el SSH solo acepta claves; bloquear aqui solo podria dejar fuera a quien si entra
+enabled = false
+
+[{F2B}]
+enabled = true
+backend = auto
+filter = {F2B}
+logpath = {logs}/proxy-host-*_access.log
+          {logs}/fallback_http_access.log
+ignoreip = {" ".join([REDES_PROPIAS, *permitidas])}
+maxretry = 3
+findtime = 10m
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
+action = iptables-multiport[name={F2B}, chain=DOCKER-USER, port="80,443", protocol=tcp, blocktype=DROP]
+"""}
+
+
+def escaneos(orden: str) -> None:
+    ficheros = conf_escaneos(cfg())
+    if orden == "estado":
+        print(run(["fail2ban-client", "status", F2B]) if shutil.which("fail2ban-client") else "sin poner")
+    elif orden == "quitar":
+        if shutil.which("fail2ban-client"):
+            run(["systemctl", "disable", "--now", "fail2ban"])   # al parar suelta todos los bloqueos
+        for rel in ficheros:
+            (FAIL2BAN / rel).unlink(missing_ok=True)
+        log("bloqueo de escaneos quitado")
+    elif orden == "poner":
+        # la configuracion va antes que el paquete: al instalarse ya arranca con ella
+        for rel, texto in ficheros.items():
+            escribir(FAIL2BAN / rel, texto)
+        try:
+            if not shutil.which("fail2ban-client"):
+                run(["apt-get", "install", "-y", "-q", "fail2ban"], timeout=600)
+            run(["fail2ban-client", "-t"])
+            run(["systemctl", "enable", "fail2ban"])
+            run(["systemctl", "restart", "fail2ban"])
+        except Error:
+            for rel in ficheros:
+                (FAIL2BAN / rel).unlink(missing_ok=True)
+            subprocess.run(["systemctl", "disable", "--now", "fail2ban"], capture_output=True)
+            raise
+        log("bloqueo de escaneos puesto (para DEV y PRO)")
+    else:
+        raise Error("servidor escaneos poner | quitar | estado")
 
 
 # ── catalogo para el panel ───────────────────────────────────────────────────
@@ -1576,7 +1717,7 @@ services:
       - path: app.env
         required: false
     mem_limit: {m['despliegue']['memoria']}m
-    volumes:
+{REGISTROS}    volumes:
       - datos:/datos
     networks:
       proxy:
@@ -2393,7 +2534,7 @@ services:
     container_name: {PANEL}
     restart: unless-stopped
     mem_limit: 192m
-    env_file: [panel.env]
+{REGISTROS}    env_file: [panel.env]
     volumes:
       - datos:/datos
       - ../estado:/estado:ro
@@ -2870,6 +3011,8 @@ def main(argv: list[str]) -> None:
             estado()
         elif orden == "verificar" and resto:
             sys.exit(verificar(resto[0], resto[1] if len(resto) > 1 else ""))
+        elif orden == "escaneos":
+            escaneos(resto[0] if resto else "")
         elif orden == "peticiones":
             print(procesar_peticiones())
         else:

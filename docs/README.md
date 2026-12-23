@@ -56,6 +56,8 @@ programa (Claude) ──► /ajustes/api/v1/ con una clave ──► lo mismo qu
 - **Entrada** (`entrada-dev`, `entrada-pro`): un nginx por entorno que reparte por
   ruta. Nadie la escribe a mano: `servidor.py` la genera desde el registro de apps,
   la prueba con `nginx -t` y, si falla, se queda con la anterior.
+  Limita las peticiones por IP (429 si se pasa; por ahora solo en DEV): ver
+  «Límite de peticiones, escaneos y registros» en el [README](../README.md).
 - **Panel** (`panel/`, contenedor `servidor-panel`): la portada (`/`, cada persona ve
   solo las apps de sus grupos) y Ajustes (`/ajustes/`, solo el grupo IT). No toca el
   servidor: deja peticiones en `peticiones/` y lee lo que el agente escribe en `estado/`.
