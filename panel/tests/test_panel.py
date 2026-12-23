@@ -436,6 +436,8 @@ class Principal(unittest.TestCase):
         t = ver({"dev": {"ok": False, "error": "poco disco <b>", "buena": {"fecha": "2030-05-01T03:30:10Z"}}})
         self.assertIn("La última copia falló: poco disco &lt;b&gt;", t)
         self.assertIn("Última copia buena: 2030-05-01", t)
+        self.assertNotIn("No salió del servidor", t)
+        self.assertIn("No salió del servidor", ver({"dev": {"ok": True, "fuera": False, "buena": {"fecha": "2030-05-01"}}}))
 
     def test_dos_apps_con_el_mismo_nombre_ensenan_su_ruta(self):
         cat = json.loads(json.dumps(CATALOGO))

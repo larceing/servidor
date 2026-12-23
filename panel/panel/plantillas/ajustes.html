@@ -146,7 +146,7 @@
         </div>
         {% endif %}
         {% if e.copia is not none and e.copia is defined %}
-        <div class="texto">{% if e.copia and not e.copia.ok %}⚠ La última copia falló{% if e.copia.error %}: {{ e.copia.error }}{% endif %}. {% endif %}{% if e.copia.buena %}Última copia buena: {{ e.copia.buena.fecha[:10] }}{% else %}Aún no hay ninguna copia{% endif %}</div>
+        <div class="texto">{% if e.copia and not e.copia.ok %}⚠ La última copia falló{% if e.copia.error %}: {{ e.copia.error }}{% endif %}. {% endif %}{% if e.copia.buena %}Última copia buena: {{ e.copia.buena.fecha[:10] }}{% else %}Aún no hay ninguna copia{% endif %}{% if e.copia.fuera is defined and not e.copia.fuera %}. ⚠ No salió del servidor{% endif %}</div>
         {% endif %}
         <div class="texto">{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener">{{ e.url.split('//')[-1] }}</a>{% endif %}{% if e.detalle %} · {{ e.detalle }}{% endif %}</div>
         {% if t.alta and d.tipo in ("workflow", "servidor") %}

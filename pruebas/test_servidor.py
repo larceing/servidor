@@ -570,6 +570,38 @@ class Copias(Base):
         self.assertEqual([f.name[15:23] for f in self._ficheros()[:2]], ["20200104", "20200105"])
         self.assertEqual(len(self._ficheros()), 3)
 
+    ACCESO = {"S3_DIRECCION": "https://cuenta.eu.ejemplo.com", "S3_CUBO": "copias", "S3_REGION": "auto",
+              "S3_CLAVE_ID": "AKIDEXAMPLE12345", "S3_CLAVE_SECRETA": "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"}
+
+    def test_salen_del_servidor_y_las_que_fallan_se_reintentan(self):
+        S.hacer_copia("inventario", "dev")
+        self.assertNotIn("fuera", S.leer_copia("inventario", "dev"))
+        with mock.patch.object(S, "subir"):
+            S.guardar_destino(self.ACCESO)
+        self.assertEqual((self.dir / ".copias.env").stat().st_mode & 0o777, 0o600)
+        with mock.patch.object(S, "subir", side_effect=S.Error("sin red")):
+            S.hacer_copia("inventario", "dev")
+        x = S.leer_copia("inventario", "dev")
+        self.assertEqual((x["ok"], x["fuera"], x["fuera_error"]), (True, False, "sin red"))
+        with mock.patch.object(S, "subir") as subir:
+            S._subir_pendientes("inventario", "dev")
+            subidas = [c.args[1] for c in subir.call_args_list]
+            self.assertEqual(subidas, [f"inventario/dev/{f.name}" for f in self._ficheros()])
+            S._subir_pendientes("inventario", "dev")
+            self.assertEqual(subir.call_count, len(subidas))
+
+    def test_un_acceso_que_no_funciona_no_se_guarda(self):
+        with mock.patch.object(S, "subir", side_effect=S.Error("403 AccessDenied")), self.assertRaises(S.Error):
+            S.guardar_destino(self.ACCESO)
+        with mock.patch.object(S, "subir") as subir, self.assertRaises(S.Error):
+            S.guardar_destino({**self.ACCESO, "S3_DIRECCION": "http://cuenta.ejemplo.com"})
+        subir.assert_not_called()
+        self.assertFalse((self.dir / ".copias.env").exists())
+
+    def test_firma_s3(self):   # la misma que da botocore
+        f = S.firma_s3(self.ACCESO, "cuenta.eu.ejemplo.com", "/copias/inventario/dev/a.tar.gz.age", "ab" * 32, "20300501T033010Z")
+        self.assertTrue(f.endswith("Signature=15aba272455dab86a89dc51ffa9ec596e6aca3db1899862e599a74bb238a302b"), f)
+
     def test_solo_vale_una_clave_publica_de_las_nuevas(self):
         vieja = subprocess.run([self.keygen, "-pq=false"], check=True, capture_output=True, text=True).stdout
         vieja = re.search(r"public key: (\S+)", vieja)[1]

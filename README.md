@@ -247,7 +247,12 @@ La copia se cifra con [age](https://age-encryption.org) según se hace, en
 - El servidor instala él mismo `age` en `bin/`, una versión fija y comprobada (`AGE_VERSION`).
 - `COPIAS_HORA` (por defecto `03:30`, hora del servidor) y `COPIAS_DIAS` (14; las 3 últimas no se
   borran nunca). Un intento por noche; Ajustes enseña la fecha de la última buena y si falló.
-- **Todavía no salen del servidor**: hay que llevarlas fuera aparte.
+- **Fuera del servidor**: `servidor copias destino` pregunta el acceso a un almacén compatible con S3
+  (dirección, bucket y clave), lo prueba y lo guarda en `.copias.env`. Cada copia sale al terminar;
+  si falla, se reintenta con la siguiente y Ajustes lo avisa. El servidor **no borra nada allí**: en
+  el almacén se pone un bloqueo de borrado y una regla que quite las viejas. En Cloudflare R2: bucket
+  con jurisdicción UE (no se puede cambiar luego), clave «Object Read & Write» solo de ese bucket y
+  la dirección S3 que acaba en `.eu.r2.cloudflarestorage.com`.
 
 Restaurar: `servidor copias abrir FICHERO CLAVE CARPETA` deja `copia.json` (versión, manifiesto y
 variables) y `_data` (lo de `/datos`). Con la app parada, se cambia el contenido de su volumen
@@ -265,7 +270,7 @@ Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servi
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.
 Aparte, solo para root: `.npm.env` (acceso a Nginx Proxy Manager) y `.cloudflare.env`
-(token de Cloudflare). Ningún dominio, servidor ni persona va en este repositorio.
+(token de Cloudflare) y `.copias.env` (almacén de las copias). Ningún dominio, servidor ni persona va en este repositorio.
 
 ## Pruebas
 

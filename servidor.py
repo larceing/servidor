@@ -25,6 +25,7 @@ Corre en el servidor como root:
                                   ficheros de ataque; vale para DEV y PRO a la vez
   servidor copias estado          las copias cifradas de cada noche
   servidor copias poner|quitar|hacer ID ENT   (hacer: una ahora; para la app unos segundos)
+  servidor copias destino         donde se guardan tambien fuera del servidor (lo pregunta)
   servidor copias abrir FICHERO CLAVE CARPETA   descifra una copia en una carpeta nueva
 
 Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
@@ -43,7 +44,9 @@ from __future__ import annotations
 import base64
 import datetime as _dt
 import fcntl
+import getpass
 import hashlib
+import hmac
 import ipaddress
 import io
 import json
@@ -2617,6 +2620,93 @@ def _age_al_dia() -> bool:
         return False
 
 
+# Fuera del servidor: un almacen compatible con S3 (Cloudflare R2...). Su acceso, en .copias.env.
+# El servidor solo sube: borrar las viejas alli es cosa del propio almacen, para que quien entre
+# aqui no pueda dejarlo sin copias.
+CUBO = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
+REGION = re.compile(r"^[a-z0-9-]{2,30}\Z")
+
+
+def _destino() -> dict:
+    return leer_env(DIR / ".copias.env")
+
+
+def firma_s3(acceso: dict, host: str, ruta: str, huella: str, fecha: str) -> str:
+    """Authorization de un PUT (AWS Signature V4). ruta: /cubo/objeto, sin caracteres que haya que escapar."""
+    region = acceso.get("S3_REGION") or "auto"
+    ambito = f"{fecha[:8]}/{region}/s3/aws4_request"
+    firmadas = "host;x-amz-content-sha256;x-amz-date"
+    peticion = f"PUT\n{ruta}\n\nhost:{host}\nx-amz-content-sha256:{huella}\nx-amz-date:{fecha}\n\n{firmadas}\n{huella}"
+    texto = f"AWS4-HMAC-SHA256\n{fecha}\n{ambito}\n{hashlib.sha256(peticion.encode()).hexdigest()}"
+    clave = ("AWS4" + acceso["S3_CLAVE_SECRETA"]).encode()
+    for parte in (fecha[:8], region, "s3", "aws4_request", texto):
+        clave = hmac.new(clave, parte.encode(), hashlib.sha256).digest()
+    return (f"AWS4-HMAC-SHA256 Credential={acceso['S3_CLAVE_ID']}/{ambito}, SignedHeaders={firmadas}, "
+            f"Signature={clave.hex()}")
+
+
+def subir(acceso: dict, objeto: str, f: Path) -> None:
+    host = acceso["S3_DIRECCION"].removeprefix("https://")
+    ruta = f"/{acceso['S3_CUBO']}/{objeto}"
+    with f.open("rb") as h:
+        suma = hashlib.sha256()
+        while trozo := h.read(1 << 20):
+            suma.update(trozo)
+        h.seek(0)
+        fecha = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        # el almacen rechaza el fichero si no llega con esta misma huella
+        cab = {"x-amz-content-sha256": suma.hexdigest(), "x-amz-date": fecha, "Content-Length": str(f.stat().st_size),
+               "Content-Type": "application/octet-stream",
+               "Authorization": firma_s3(acceso, host, ruta, suma.hexdigest(), fecha)}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"https://{host}{ruta}", data=h, method="PUT", headers=cab),
+                                        timeout=900):
+                pass
+        except urllib.error.HTTPError as e:
+            codigo = re.search(r"<Code>(\w+)</Code>", e.read(2000).decode("utf-8", "replace"))
+            raise Error(f"el almacén de fuera respondió {e.code}{' ' + codigo[1] if codigo else ''}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise Error(f"no llego al almacén de fuera: {e}") from None
+
+
+def _subir_pendientes(ida: str, ent: str) -> int:
+    """Las que aun no han salido, tambien las de noches en que fallo. Junto a cada subida queda <fichero>.fuera."""
+    acceso, n = _destino(), 0
+    for f in sorted(_dir_copias(ida, ent).glob("*.tar.gz.age")):
+        marca = f.with_name(f.name + ".fuera")
+        if not marca.exists():
+            subir(acceso, f"{ida}/{ent}/{f.name}", f)
+            marca.touch(mode=0o600)
+            n += 1
+    return n
+
+
+def poner_destino() -> None:
+    """Pregunta el acceso, lo prueba subiendo un fichero y solo entonces lo guarda."""
+    if not sys.stdin.isatty():
+        raise Error("ejecútalo en una terminal: pregunta el acceso, para que no quede escrito en ninguna orden")
+    acceso = {"S3_DIRECCION": input("Dirección S3 (https://...): ").strip().rstrip("/"), "S3_CUBO": input("Bucket: ").strip(),
+              "S3_REGION": input("Región [auto]: ").strip() or "auto", "S3_CLAVE_ID": input("Access Key ID: ").strip(),
+              "S3_CLAVE_SECRETA": getpass.getpass("Secret Access Key (no se ve al escribir): ").strip()}
+    guardar_destino(acceso)
+
+
+def guardar_destino(acceso: dict) -> None:
+    dire = acceso["S3_DIRECCION"]
+    if not dire.startswith("https://") or not DOMINIO.match(dire.removeprefix("https://")):
+        raise Error("la dirección tiene que ser https://… sin nada detrás")
+    if not CUBO.match(acceso["S3_CUBO"]) or not REGION.match(acceso["S3_REGION"]):
+        raise Error("bucket o región no válidos")
+    if not re.fullmatch(r"[A-Za-z0-9]{16,128}", acceso["S3_CLAVE_ID"]) or not re.fullmatch(r"[\w+/=-]{16,256}", acceso["S3_CLAVE_SECRETA"]):
+        raise Error("esa clave de acceso no tiene la forma esperada")
+    with tempfile.TemporaryDirectory() as tmp:
+        prueba = Path(tmp) / "prueba"
+        prueba.write_text(f"prueba de las copias del servidor, {ahora()}\n")
+        subir(acceso, f"prueba-{_dt.datetime.now(_dt.timezone.utc):%Y%m%d-%H%M%S}.txt", prueba)
+    poner_env(DIR / ".copias.env", acceso)
+    log("acceso probado y guardado: las copias saldrán también del servidor")
+
+
 def _dir_copias(ida: str, ent: str) -> Path:
     return DIR / "copias" / ida / ent
 
@@ -2700,6 +2790,7 @@ def _borrar_viejas(d: Path, dias: int) -> None:
     for f in sorted(d.glob("*.tar.gz.age"))[:-COPIAS_MINIMAS]:
         if f.stat().st_mtime < limite:
             f.unlink()
+            f.with_name(f.name + ".fuera").unlink(missing_ok=True)
 
 
 def _copiar(ida: str, ent: str) -> dict:
@@ -2780,6 +2871,14 @@ def hacer_copia(ida: str, ent: str) -> dict:
             dias = cfg().get("COPIAS_DIAS", "")
             _borrar_viejas(d, int(dias) if dias.isdigit() and int(dias) > 0 else 14)
             log(f"{ida} {ent}: copia {res['fichero']} ({res['bytes'] // 1024} KB, {res['parada_s']} s parada)")
+            if _destino():
+                try:
+                    _subir_pendientes(ida, ent)
+                    res["fuera"] = True
+                    log(f"{ida} {ent}: copia guardada también fuera del servidor")
+                except Exception as e:   # la de aqui vale: se vuelve a intentar con la siguiente
+                    res["fuera"], res["fuera_error"] = False, str(e)[:300]
+                    log(f"aviso: la copia de {ida} en {ent} no ha salido del servidor: {e}")
         except Exception as e:
             res["error"] = str(e)[:300]
             res["buena"] = antes.get("buena", {})
@@ -2841,9 +2940,11 @@ def copias(resto: list) -> None:
         for ida, ent in hay:
             x = leer_copia(ida, ent)
             print(f"{ida} {ent}: última buena {(x.get('buena') or {}).get('fecha', 'ninguna')}"
-                  + (f" · el último intento falló: {x.get('error', '')}" if x and not x.get("ok") else ""))
+                  + (f" · el último intento falló: {x.get('error', '')}" if x and not x.get("ok") else "")
+                  + (f" · no salió del servidor: {x.get('fuera_error', '')}" if x.get("fuera") is False else ""))
         if not hay:
             print("ninguna app tiene copias cada noche")
+        print("fuera del servidor: " + (_destino().get("S3_CUBO") or "no se guardan ('servidor copias destino')"))
     elif orden in ("poner", "quitar") and len(resto) == 3:
         ida, ent = resto[1:]
         datos = _app_con_copias(ida, ent)
@@ -2861,10 +2962,13 @@ def copias(resto: list) -> None:
         log(f"{ida} {ent}: copia cada noche {'puesta' if orden == 'poner' else 'quitada (las que hay siguen)'}")
     elif orden == "hacer" and len(resto) == 3:
         hacer_copia(resto[1], resto[2])
+    elif orden == "destino" and len(resto) == 1:
+        poner_destino()
     elif orden == "abrir" and len(resto) == 4:
         abrir_copia(*resto[1:])
     else:
-        raise Error("servidor copias estado | poner ID ENT | quitar ID ENT | hacer ID ENT | abrir FICHERO CLAVE CARPETA")
+        raise Error("servidor copias estado | poner ID ENT | quitar ID ENT | hacer ID ENT | "
+                    "destino | abrir FICHERO CLAVE CARPETA")
 
 
 # ── el panel (portada y Ajustes) ─────────────────────────────────────────────
