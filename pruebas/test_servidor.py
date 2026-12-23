@@ -3,6 +3,7 @@
   python -m unittest discover -s pruebas -v"""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -341,6 +342,56 @@ class Entrada(Base):
             S.aplicar_entrada("dev")
             self.assertFalse(S.aplicar_entrada("dev"))
         self.assertEqual(v.call_count, 1)
+
+
+class LimitesYEscaneos(Base):
+    def test_el_limite_va_solo_en_dev_si_no_se_dice_otra_cosa(self):
+        self.assertIn("00-limites.conf", S.ficheros_entrada("dev"))
+        self.assertNotIn("00-limites.conf", S.ficheros_entrada("pro"))
+
+    def test_limites_en(self):
+        S.poner_env(self.dir / "servidor.env", {"LIMITES_EN": "dev pro"})
+        self.assertIn("00-limites.conf", S.ficheros_entrada("pro"))
+        S.poner_env(self.dir / "servidor.env", {"LIMITES_EN": "no"})
+        self.assertNotIn("00-limites.conf", S.ficheros_entrada("dev"))
+
+    def _filtro(self):
+        texto = S.conf_escaneos(S.cfg())["filter.d/servidor-escaneos.conf"]
+        linea = next(l for l in texto.splitlines() if l.startswith("failregex"))
+        # fail2ban quita la fecha de la linea antes de aplicar la regla
+        return re.compile(linea.split(" = ", 1)[1].replace("<HOST>", r"(?P<ip>[\d.]+)"))
+
+    def _linea(self, ruta, estado=404):
+        return (f' - {estado} {estado} - GET https dev.ejemplo.com "{ruta}" [Client 203.0.113.7] '
+                '[Length 10] [Gzip -] [Sent-to entrada-dev] "curl" "-"')
+
+    def test_reconoce_los_escaneos(self):
+        f = self._filtro()
+        for ruta in ("/.env", "/.env.local", "/tareas/.git/config", "/wp-login.php", "/blog/wp-admin/x", "/phpMyAdmin/"):
+            self.assertEqual(f.search(self._linea(ruta))["ip"], "203.0.113.7", ruta)
+
+    def test_no_toca_a_la_gente(self):
+        f = self._filtro()
+        for ruta in ("/", "/tareas/", "/.well-known/openid-configuration", "/environment", "/buscar?q=/.env",
+                     "/tareas/api/v1/git", "/x/a.gitignore-guia"):
+            self.assertIsNone(f.search(self._linea(ruta)), ruta)
+        self.assertIsNone(f.search(self._linea("/wp-login.php", 200)))   # un WordPress de verdad
+
+    def test_ips_permitidas_y_ssh(self):
+        S.poner_env(self.dir / "servidor.env", {"IPS_PERMITIDAS": "203.0.113.9, 198.51.100.0/24"})
+        jail = S.conf_escaneos(S.cfg())["jail.d/servidor-escaneos.conf"]
+        self.assertIn("172.16.0.0/12 192.168.0.0/16 203.0.113.9 198.51.100.0/24", jail)
+        self.assertIn('port="80,443"', jail)
+        S.poner_env(self.dir / "servidor.env", {"IPS_PERMITIDAS": "x\n[otra]"})
+        with self.assertRaises(S.Error):
+            S.conf_escaneos(S.cfg())
+
+    def test_si_fail2ban_no_acepta_la_config_se_quita(self):
+        with mock.patch.object(S, "FAIL2BAN", self.tmp / "f2b"), mock.patch("shutil.which", return_value="/x"), \
+                mock.patch("subprocess.run"), mock.patch.object(S, "run", side_effect=S.Error("mal")):
+            with self.assertRaises(S.Error):
+                S.escaneos("poner")
+        self.assertEqual([p for p in (self.tmp / "f2b").rglob("*") if p.is_file()], [])
 
 
 class Catalogo(Base):

@@ -205,13 +205,33 @@ sistema (p. ej. el editor de n8n): Ajustes → *Solo IT* → dominio y rutas abi
   en `solo-it.json` (lo lee el panel desde `catalogo.json`).
 - Si NPM no acepta la config, vuelve a la de antes. «Quitarlo» deja el host como estaba.
 
+## Límite de peticiones, escaneos y registros
+
+- **Límite por IP** (`LIMITES_EN` en `servidor.env`; por defecto solo `dev`; `dev pro` para
+  los dos, `no` para ninguno): la entrada admite 30 peticiones por segundo y ráfagas de
+  300, y en las rutas de entrar (`/login`, `/auth`, `/entrar`…) 2 por segundo y ráfagas de
+  40. Quien se pasa recibe un 429. El agente lo aplica solo al cambiar `servidor.env`. No
+  cubre los hosts que Nginx Proxy Manager manda directos a su contenedor (Keycloak, n8n).
+- **Bloqueo de escaneos**: `servidor escaneos poner` instala fail2ban y corta (puertos 80 y
+  443) la IP que pida 3 veces en 10 minutos cosas como `/.env`, `/.git` o `/wp-login.php`:
+  1 hora, y más si repite, hasta 1 semana. **Vale para DEV y PRO a la vez**, porque el proxy
+  es el mismo; por eso no se pone solo. No toca el SSH. `IPS_PERMITIDAS` (IP o redes) no se
+  bloquean nunca; las privadas, tampoco. `LOGS_PROXY` es la carpeta de registros del proxy
+  (por defecto `/opt/apps/proxy/data/logs`). Para soltar una IP:
+  `fail2ban-client set servidor-escaneos unbanip <IP>`. Tras añadir un dominio nuevo,
+  `servidor escaneos poner` otra vez para que lea también su registro. Marcha atrás:
+  `servidor escaneos quitar`.
+- **Registros**: los contenedores que crea el servidor guardan como mucho 50 MB cada uno
+  (5 ficheros de 10 MB) desde la próxima vez que se creen. Los accesos los guarda Nginx
+  Proxy Manager, con la IP de cada visitante, 4 semanas.
+
 ## Configuración: `/opt/apps/servidor/servidor.env`
 
 La escribe `instalar`. `DOMINIO_DEV`, `DOMINIO_PRO`, `KEYCLOAK_ISSUER`,
 `KEYCLOAK_CLIENTE`/`KEYCLOAK_SECRETO` (cliente de la portada), `GRUPO_IT`, `RED_PROXY`,
 `ENTORNOS_GESTIONADOS`, `AJUSTES_EN` (dónde está Ajustes: PRO), `LEGADO` (la entrada de
 antes, cuyas rutas se siguen copiando hasta que cada app tenga su manifiesto),
-`PANEL_CLAVE`, `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
+`PANEL_CLAVE`, `LIMITES_EN`, `IPS_PERMITIDAS` y `LOGS_PROXY` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
 Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servicio del realm
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.
