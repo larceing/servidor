@@ -352,7 +352,7 @@ def portada(request: Request):
     r = plantillas.TemplateResponse(request, "portada.html", {
         "usuario": usuario(request), "it": it, "apps": apps, "entorno": ent, "titulo": titulo, "sub": sub,
         "marca": marca_de(p), "principal": bool(p), "propio": propio, "volver": "/" if p and not propio else "",
-        "version": env("VERSION", "local"),
+        "version": env("VERSION", "local"), "mapa": _ve_mapa(request),
         "ajustes": enlace_ajustes(p)})
     r.headers["Cache-Control"] = "no-store"
     return r
@@ -372,6 +372,46 @@ def estatico(ruta: str, fichero: str):
              "jpeg": "image/jpeg", "css": "text/css", "js": "text/javascript", "woff": "font/woff", "woff2": "font/woff2"}
     return Response(f.read_bytes(), media_type=tipos.get(f.suffix.lstrip(".").lower(), "application/octet-stream"),
                     headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
+
+
+# ── el mapa del servidor (solo IT; por ahora solo en DEV) ─────────────────────
+
+MAPA_EN = ("dev",)
+MAPA_TIPOS = {"js": "text/javascript", "css": "text/css", "glb": "model/gltf-binary"}
+
+
+def _ve_mapa(request: Request) -> bool:
+    return es_it(request) and entorno_de(request) in MAPA_EN and not principal_de(request)
+
+
+@app.get("/ajustes/mapa/datos.json")
+def mapa_datos(request: Request):
+    """Lo que escribe mapa.py cada minuto. Si el dato es viejo, nada sale como «bien»."""
+    if not _ve_mapa(request):
+        return Response(status_code=404)
+    try:
+        datos = json.loads((_dir("ESTADO_DIR", "/estado") / "mapa.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return JSONResponse({"error": "El servidor aún no ha mandado el primer latido. Tarda un par de minutos."}, status_code=503,
+                            headers={"Cache-Control": "no-store"})
+    datos["viejo"] = datos.get("fecha", "") < (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if datos["viejo"]:
+        for x in datos.get("piezas", []):
+            x["s"], x["que"] = "sinvig", "No se sabe: el servidor ha dejado de mandar latidos"
+    return JSONResponse(datos, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/ajustes/mapa/{fichero:path}")
+def mapa_fichero(request: Request, fichero: str):
+    base = Path(__file__).parent / "mapa"
+    partes = fichero.split("/")
+    f = base.joinpath(*partes) if all(FICHERO_RE.match(x) for x in partes) else None
+    tipo = MAPA_TIPOS.get(f.suffix.lstrip(".")) if f else None
+    if not tipo or not _ve_mapa(request) or not f.is_file():
+        return Response(status_code=404)
+    return Response(f.read_bytes(), media_type=tipo, headers={
+        "Cache-Control": "private, max-age=86400" if partes[0] == "three" or tipo.startswith("model") else "no-cache",   # lo nuestro, siempre el de esta versión
+        "X-Content-Type-Options": "nosniff"})
 
 
 # ── Ajustes (solo IT) ────────────────────────────────────────────────────────
