@@ -230,23 +230,53 @@ sistema (p. ej. el editor de n8n): Ajustes → *Solo IT* → dominio y rutas abi
   (5 ficheros de 10 MB) desde la próxima vez que se creen. Los accesos los guarda Nginx
   Proxy Manager, con la IP de cada visitante, 4 semanas.
 
+## Copias cifradas de cada noche
+
+De las apps que despliega el servidor (tipo `servidor`), app por app y entorno por entorno. La app
+se para unos segundos para que su base de datos quede entera, se copia su `/datos` y se arranca.
+La copia se cifra con [age](https://age-encryption.org) según se hace, en
+`/opt/apps/servidor/copias/<id>/<ENT>/`, solo para root.
+
+- **La clave que las abre no está en el servidor.** Se crea fuera con `age-keygen` (1.4 o
+  posterior: solo valen claves que resisten a un ordenador cuántico) y se guarda en un
+  gestor de contraseñas; en `servidor.env` va solo la pública, `COPIAS_CLAVE_PUBLICA=age1pq1…`. Si se
+  pierde la privada, las copias no se abren.
+- **Las claves de la app no van dentro** (variables con `CLAVE`, `SECRET`, `TOKEN`…): la copia lleva
+  solo sus nombres. Las que cifran datos hay que guardarlas aparte **antes** de fiarse de la copia.
+- `servidor copias poner ID ENT` / `quitar ID ENT` / `estado` / `hacer ID ENT` (una ahora).
+- El servidor instala él mismo `age` en `bin/`, una versión fija y comprobada (`AGE_VERSION`).
+- `COPIAS_HORA` (por defecto `03:30`, hora del servidor) y `COPIAS_DIAS` (14; las 3 últimas no se
+  borran nunca). Un intento por noche; Ajustes enseña la fecha de la última buena y si falló.
+- **Fuera del servidor**: `servidor copias destino` pregunta el acceso a un almacén compatible con S3
+  (dirección, bucket y clave), lo prueba y lo guarda en `.copias.env`. Cada copia sale al terminar;
+  si falla, se reintenta con la siguiente y Ajustes lo avisa. El servidor **no borra nada allí**: en
+  el almacén se pone un bloqueo de borrado y una regla que quite las viejas. En Cloudflare R2: bucket
+  con jurisdicción UE (no se puede cambiar luego), clave «Object Read & Write» solo de ese bucket y
+  la dirección S3 que acaba en `.eu.r2.cloudflarestorage.com`.
+
+Restaurar: `servidor copias abrir FICHERO CLAVE CARPETA` deja `copia.json` (versión, manifiesto y
+variables) y `_data` (lo de `/datos`). Con la app parada, se cambia el contenido de su volumen
+`<id con guiones>-<ent>_datos` por el de `_data`, se ponen en `app.env` las claves que faltan y se
+arranca **la misma versión** que dice `copia.json`. Al acabar se borran la carpeta y la clave.
+
 ## Configuración: `/opt/apps/servidor/servidor.env`
 
 La escribe `instalar`. `DOMINIO_DEV`, `DOMINIO_PRO`, `KEYCLOAK_ISSUER`,
 `KEYCLOAK_CLIENTE`/`KEYCLOAK_SECRETO` (cliente de la portada), `GRUPO_IT`, `RED_PROXY`,
 `ENTORNOS_GESTIONADOS`, `AJUSTES_EN` (dónde está Ajustes: PRO), `LEGADO` (la entrada de
 antes, cuyas rutas se siguen copiando hasta que cada app tenga su manifiesto),
-`PANEL_CLAVE`, `LIMITES_EN`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS` y `LOGS_PROXY` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
+`PANEL_CLAVE`, `LIMITES_EN`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS`, `LOGS_PROXY`, `COPIAS_CLAVE_PUBLICA`, `COPIAS_HORA` y `COPIAS_DIAS` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
 Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servicio del realm
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.
 Aparte, solo para root: `.npm.env` (acceso a Nginx Proxy Manager) y `.cloudflare.env`
-(token de Cloudflare). Ningún dominio, servidor ni persona va en este repositorio.
+(token de Cloudflare) y `.copias.env` (almacén de las copias). Ningún dominio, servidor ni persona va en este repositorio.
 
 ## Pruebas
 
 ```bash
 pip install -r panel/requirements.txt
-python -m unittest discover -s pruebas -v
+python -c "import servidor, pathlib; servidor.instalar_age(pathlib.Path('/tmp/age'), ('age', 'age-keygen'))"   # para las pruebas de las copias
+AGE_PRUEBAS=/tmp/age python -m unittest discover -s pruebas -v
 (cd panel && python -m unittest discover -s tests -v)
 ```

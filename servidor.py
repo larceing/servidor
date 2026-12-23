@@ -23,6 +23,10 @@ Corre en el servidor como root:
   servidor verificar URL [VER]    comprueba el estandar en una app (la que sea, donde sea)
   servidor escaneos poner|quitar|estado   bloquea solo (fail2ban) las IP que buscan
                                   ficheros de ataque; vale para DEV y PRO a la vez
+  servidor copias estado          las copias cifradas de cada noche
+  servidor copias poner|quitar|hacer ID ENT   (hacer: una ahora; para la app unos segundos)
+  servidor copias destino         donde se guardan tambien fuera del servidor (lo pregunta)
+  servidor copias abrir FICHERO CLAVE CARPETA   descifra una copia en una carpeta nueva
 
 Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   servidor.env        configuracion (dominios, Keycloak, red...), la escribe instalar
@@ -33,22 +37,29 @@ Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   peticiones/         lo que pide el panel (crear, dominio, grupos...)
   apps/<ruta>/<ENT>/  las apps que despliega el servidor (tipo "servidor")
   secretos/           client secrets de Keycloak creados aqui (solo root)
+  copias/<id>/<ENT>/  copias cifradas de los datos de cada app (solo root)
 """
 from __future__ import annotations
 
 import base64
 import datetime as _dt
 import fcntl
+import getpass
 import hashlib
+import hmac
 import ipaddress
+import io
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -354,12 +365,13 @@ def nombre_de(plantilla: str, ruta: str, ent: str) -> str:
 #   tambien        {entorno: nombre} otro nombre de red que toma en ese entorno: la direccion de una
 #                  instalacion anterior a la que otras apps ya llaman (solo apps que despliega el servidor)
 #   grupos_extra   mas grupos que la ven (sin /DEV/ ni /PRO/)
+#   copias         [entorno] donde se hace cada noche una copia cifrada de sus datos
 #   ocultas        [entorno] donde no sale en la portada (su direccion sigue funcionando)
 #   tema, logo     (principal) tema de Keycloak y logo de su portada en su dominio
 #   redirigir      (principal) {ruta: destino} rutas viejas de su dominio
 #   npm_antes      (principal) a donde iba su dominio antes (para volver atras)
 CONSERVAR = ("dominio", "contenedores", "tambien", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
-             "ocultas")
+             "ocultas", "copias")
 
 
 def id_app(m: dict) -> str:
@@ -377,6 +389,8 @@ def _limpiar_extra(datos: dict) -> dict:
     datos["grupos_extra"] = [g for g in ge if isinstance(g, str) and GRUPO.match(g)][:8]
     oc = datos.get("ocultas") if isinstance(datos.get("ocultas"), list) else []
     datos["ocultas"] = [e for e in ENTORNOS if e in oc]
+    co = datos.get("copias") if isinstance(datos.get("copias"), list) else []
+    datos["copias"] = [e for e in ENTORNOS if e in co]
     red = datos.get("redirigir") if isinstance(datos.get("redirigir"), dict) else {}
     datos["redirigir"] = {r: d for r, d in red.items() if RUTA.match(str(r)) and r not in ("ajustes", "portada")
                           and isinstance(d, str) and DESTINO.match(d)}
@@ -986,6 +1000,7 @@ def catalogo() -> dict:
         if m["despliegue"]["tipo"] == "servidor":
             extra["versiones"] = {e: leer_env(_dir_app(ida, e) / ".env").get("VERSION", "") for e in ENTORNOS}
             extra["estandar_estado"] = {e: leer_estandar(ida, e) for e in ENTORNOS}
+            extra["copias_estado"] = {e: leer_copia(ida, e) for e in datos["copias"]}
         apps.append({**m, "id": ida, "dentro": m.get("dentro", ""), "principal": bool(m.get("principal")),
                      "repo": datos.get("repo", ""), "origen": datos.get("origen", ""), "dominio": datos.get("dominio", ""),
                      "grupos_extra": datos["grupos_extra"], "ocultas": datos["ocultas"], "contenedores": {e: contenedor_en(datos, e) for e in ENTORNOS},
@@ -2555,6 +2570,407 @@ def aplicar_todo() -> None:
     escribir_catalogo()
 
 
+# ── copias cifradas de los datos ─────────────────────────────────────────────
+# Cada noche, de las apps que lo tienen puesto. Se cifran con age y una clave publica
+# (COPIAS_CLAVE_PUBLICA): la privada, la unica que las abre, no esta en el servidor.
+# Las claves de la app (CLAVE, SECRET, TOKEN...) no van dentro: solo sus nombres.
+
+# Solo claves de age que resisten a un ordenador cuantico (age1pq1...): son datos que no caducan.
+CLAVE_PUBLICA = re.compile(r"^age1pq1[02-9ac-hj-np-z]{1900,2000}\Z")
+AGE_VERSION = "v1.4.0"             # el de los repositorios de Ubuntu y Debian es anterior a esas claves
+AGE_SHA256 = {"amd64": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+              "arm64": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436"}
+HORA = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)\Z")
+VARIABLE_SECRETA = re.compile(r"CLAVE|CONTRASE|SECRET|TOKEN|PASS|KEY(?!CLOAK)|PWD|CREDEN|DATABASE_URL|_DSN", re.I)
+URL_CON_CLAVE = re.compile(r"://[^/\s]*:[^/\s]*@")
+VENTANA_COPIAS = 3 * 3600          # si a su hora el servidor estaba apagado, solo se recupera en este rato
+COPIAS_MINIMAS = 3                 # por viejas que sean, las ultimas no se borran
+
+
+def _age() -> Path:
+    return DIR / "bin" / "age"
+
+
+def instalar_age(carpeta: Path, programas: tuple = ("age",)) -> None:
+    """age de su pagina oficial, solo si es exactamente el fichero que se reviso (sha256)."""
+    maquina = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "")
+    if not maquina:
+        raise Error(f"no hay age para este procesador ({platform.machine()})")
+    url = f"https://github.com/FiloSottile/age/releases/download/{AGE_VERSION}/age-{AGE_VERSION}-linux-{maquina}.tar.gz"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - direccion fija
+            datos = r.read()
+    except (urllib.error.URLError, OSError) as e:
+        raise Error(f"no puedo descargar age: {e}") from None
+    if hashlib.sha256(datos).hexdigest() != AGE_SHA256[maquina]:
+        raise Error("el age descargado no es el esperado: no se instala")
+    carpeta.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(datos)) as t:
+        for p in programas:
+            tmp = carpeta / f".{p}.tmp"
+            tmp.write_bytes(t.extractfile(f"age/{p}").read())
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, carpeta / p)
+
+
+def _age_al_dia() -> bool:
+    try:
+        return run([str(_age()), "--version"]).strip() == AGE_VERSION
+    except (Error, OSError):
+        return False
+
+
+# Fuera del servidor: un almacen compatible con S3 (Cloudflare R2...). Su acceso, en .copias.env.
+# El servidor solo sube: borrar las viejas alli es cosa del propio almacen, para que quien entre
+# aqui no pueda dejarlo sin copias.
+CUBO = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
+REGION = re.compile(r"^[a-z0-9-]{2,30}\Z")
+
+
+def _destino() -> dict:
+    return leer_env(DIR / ".copias.env")
+
+
+def firma_s3(acceso: dict, host: str, ruta: str, huella: str, fecha: str) -> str:
+    """Authorization de un PUT (AWS Signature V4). ruta: /cubo/objeto, sin caracteres que haya que escapar."""
+    region = acceso.get("S3_REGION") or "auto"
+    ambito = f"{fecha[:8]}/{region}/s3/aws4_request"
+    firmadas = "host;x-amz-content-sha256;x-amz-date"
+    peticion = f"PUT\n{ruta}\n\nhost:{host}\nx-amz-content-sha256:{huella}\nx-amz-date:{fecha}\n\n{firmadas}\n{huella}"
+    texto = f"AWS4-HMAC-SHA256\n{fecha}\n{ambito}\n{hashlib.sha256(peticion.encode()).hexdigest()}"
+    clave = ("AWS4" + acceso["S3_CLAVE_SECRETA"]).encode()
+    for parte in (fecha[:8], region, "s3", "aws4_request", texto):
+        clave = hmac.new(clave, parte.encode(), hashlib.sha256).digest()
+    return (f"AWS4-HMAC-SHA256 Credential={acceso['S3_CLAVE_ID']}/{ambito}, SignedHeaders={firmadas}, "
+            f"Signature={clave.hex()}")
+
+
+def subir(acceso: dict, objeto: str, f: Path) -> None:
+    host = acceso["S3_DIRECCION"].removeprefix("https://")
+    ruta = f"/{acceso['S3_CUBO']}/{objeto}"
+    with f.open("rb") as h:
+        suma = hashlib.sha256()
+        while trozo := h.read(1 << 20):
+            suma.update(trozo)
+        h.seek(0)
+        fecha = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        # el almacen rechaza el fichero si no llega con esta misma huella
+        cab = {"x-amz-content-sha256": suma.hexdigest(), "x-amz-date": fecha, "Content-Length": str(f.stat().st_size),
+               "Content-Type": "application/octet-stream",
+               "Authorization": firma_s3(acceso, host, ruta, suma.hexdigest(), fecha)}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"https://{host}{ruta}", data=h, method="PUT", headers=cab),
+                                        timeout=900):
+                pass
+        except urllib.error.HTTPError as e:
+            codigo = re.search(r"<Code>(\w+)</Code>", e.read(2000).decode("utf-8", "replace"))
+            raise Error(f"el almacén de fuera respondió {e.code}{' ' + codigo[1] if codigo else ''}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise Error(f"no llego al almacén de fuera: {e}") from None
+
+
+def _subir_pendientes(ida: str, ent: str) -> int:
+    """Las que aun no han salido, tambien las de noches en que fallo. Junto a cada subida queda <fichero>.fuera."""
+    acceso, n = _destino(), 0
+    for f in sorted(_dir_copias(ida, ent).glob("*.tar.gz.age")):
+        marca = f.with_name(f.name + ".fuera")
+        if not marca.exists():
+            subir(acceso, f"{ida}/{ent}/{f.name}", f)
+            marca.touch(mode=0o600)
+            n += 1
+    return n
+
+
+def poner_destino() -> None:
+    """Pregunta el acceso, lo prueba subiendo un fichero y solo entonces lo guarda."""
+    if not sys.stdin.isatty():
+        raise Error("ejecútalo en una terminal: pregunta el acceso, para que no quede escrito en ninguna orden")
+    acceso = {"S3_DIRECCION": input("Dirección S3 (https://...): ").strip().rstrip("/"), "S3_CUBO": input("Bucket: ").strip(),
+              "S3_REGION": input("Región [auto]: ").strip() or "auto", "S3_CLAVE_ID": input("Access Key ID: ").strip(),
+              "S3_CLAVE_SECRETA": getpass.getpass("Secret Access Key (no se ve al escribir): ").strip()}
+    guardar_destino(acceso)
+
+
+def guardar_destino(acceso: dict) -> None:
+    dire = acceso["S3_DIRECCION"]
+    if not dire.startswith("https://") or not DOMINIO.match(dire.removeprefix("https://")):
+        raise Error("la dirección tiene que ser https://… sin nada detrás")
+    if not CUBO.match(acceso["S3_CUBO"]) or not REGION.match(acceso["S3_REGION"]):
+        raise Error("bucket o región no válidos")
+    if not re.fullmatch(r"[A-Za-z0-9]{16,128}", acceso["S3_CLAVE_ID"]) or not re.fullmatch(r"[\w+/=-]{16,256}", acceso["S3_CLAVE_SECRETA"]):
+        raise Error("esa clave de acceso no tiene la forma esperada")
+    with tempfile.TemporaryDirectory() as tmp:
+        prueba = Path(tmp) / "prueba"
+        prueba.write_text(f"prueba de las copias del servidor, {ahora()}\n")
+        subir(acceso, f"prueba-{_dt.datetime.now(_dt.timezone.utc):%Y%m%d-%H%M%S}.txt", prueba)
+    poner_env(DIR / ".copias.env", acceso)
+    log("acceso probado y guardado: las copias saldrán también del servidor")
+
+
+def _dir_copias(ida: str, ent: str) -> Path:
+    return DIR / "copias" / ida / ent
+
+
+def leer_copia(ida: str, ent: str) -> dict:
+    """El resultado del ultimo intento y, en "buena", el de la ultima copia que salio bien."""
+    try:
+        datos = json.loads((_dir_copias(ida, ent) / "estado.json").read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sin_secretos(env: dict) -> tuple[dict, list]:
+    """Las variables que pueden ir en la copia y los nombres de las que no."""
+    fuera = sorted(k for k, v in env.items() if VARIABLE_SECRETA.search(k) or URL_CON_CLAVE.search(v))
+    return {k: v for k, v in env.items() if k not in fuera}, fuera
+
+
+def _app_con_copias(ida: str, ent: str) -> dict:
+    datos = registro().get(ida)
+    if not datos or datos["manifiesto"]["despliegue"]["tipo"] != "servidor":
+        raise Error(f"'{ida}' no es una app que despliegue el servidor")
+    if ent not in ENTORNOS:
+        raise Error("entorno: dev o pro")
+    if not leer_env(_dir_app(ida, ent) / ".env").get("VERSION"):
+        raise Error(f"{ida} no tiene ninguna versión en {ent.upper()}")
+    return datos
+
+
+def _cifrar(origenes: list, clave: str, destino: Path) -> None:
+    """tar de [(carpeta, nombre)] directo a age: los datos sin cifrar no tocan el disco."""
+    orden = ["tar", "-cz", "--numeric-owner"]
+    for carpeta, nombre in origenes:
+        orden += ["-C", str(carpeta), nombre]
+    with tempfile.TemporaryFile() as errores:
+        tar = subprocess.Popen(orden, stdout=subprocess.PIPE, stderr=errores)
+        try:
+            age = subprocess.run([str(_age()), "-r", clave, "-o", str(destino)], stdin=tar.stdout,
+                                 stdout=subprocess.DEVNULL, stderr=errores, timeout=1800)
+        finally:
+            tar.stdout.close()
+            if tar.poll() is None:
+                try:
+                    tar.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    tar.kill()
+                    tar.wait()
+        if tar.returncode or age.returncode:
+            errores.seek(0)
+            raise Error("no se pudo cifrar la copia: " + errores.read().decode("utf-8", "replace").strip()[-300:])
+
+
+def _arrancar_tras_copia(ida: str, ent: str) -> None:
+    _dca(ida, ent, "start")
+    (_dir_copias(ida, ent) / ".parada").unlink(missing_ok=True)
+
+
+def retomar_copias() -> None:
+    """Si algo corto una copia a medias, la app se quedo parada: se arranca."""
+    paradas = sorted((DIR / "copias").glob("*/*/.parada"))
+    if not paradas:
+        return
+    with (DIR / "copias" / ".lock").open("w") as cerrojo:
+        try:
+            fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return   # hay una copia en marcha: la arranca ella
+        for f in paradas:
+            ida, ent = f.parent.parent.name, f.parent.name
+            try:
+                if f.exists():
+                    _arrancar_tras_copia(ida, ent)
+                    log(f"{ida} {ent}: arrancada; se quedó parada a media copia")
+            except Error as e:
+                log(f"aviso: {ida} {ent} sigue parada tras una copia: {e}")
+
+
+def _borrar_viejas(d: Path, dias: int) -> None:
+    limite = time.time() - dias * 86400
+    for f in sorted(d.glob("*.tar.gz.age"))[:-COPIAS_MINIMAS]:
+        if f.stat().st_mtime < limite:
+            f.unlink()
+            f.with_name(f.name + ".fuera").unlink(missing_ok=True)
+
+
+def _copiar(ida: str, ent: str) -> dict:
+    datos = _app_con_copias(ida, ent)
+    c = cfg()
+    clave = c.get("COPIAS_CLAVE_PUBLICA", "")
+    if not CLAVE_PUBLICA.match(clave):
+        raise Error("falta COPIAS_CLAVE_PUBLICA (age1pq1...) en servidor.env")
+    if not _age_al_dia():
+        instalar_age(_age().parent)
+    app, d = _dir_app(ida, ent), _dir_copias(ida, ent)
+    volumen = f"{ida.replace('.', '-')}-{ent}_datos"
+    origen = Path(run(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", volumen]).strip())
+    if not origen.is_dir():
+        raise Error(f"no encuentro los datos de {ida} en {ent}")
+    ocupa = int(run(["du", "-sb", str(origen)]).split()[0])
+    if shutil.disk_usage(d).free < 2 * ocupa + 500_000_000:
+        raise Error("queda poco disco para otra copia")
+    version = leer_env(app / ".env")
+    env, fuera = sin_secretos(leer_env(app / "app.env"))
+    nombre = f"{ida}-{ent}-{_dt.datetime.now(_dt.timezone.utc):%Y%m%d-%H%M%S}.tar.gz.age"
+    a_medias = d / f".{nombre}.tmp"
+    parada = 0.0
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            info = {"app": ida, "entorno": ent, "fecha": ahora(), "imagen": version.get("IMAGEN", ""),
+                    "version": version["VERSION"], "manifiesto": datos["manifiesto"], "variables": env,
+                    "claves_que_faltan": fuera}
+            escribir(Path(tmp) / "copia.json", json.dumps(info, ensure_ascii=False, indent=1) + "\n", modo=0o600)
+            en_marcha = bool(_dca(ida, ent, "ps", "-q", "--status", "running").strip())
+            inicio = time.time()
+            try:
+                if en_marcha:
+                    (d / ".parada").touch()
+                    _dca(ida, ent, "stop")   # parada, la base de datos esta entera en el disco
+                _cifrar([(tmp, "copia.json"), (origen.parent, origen.name)], clave, a_medias)
+            finally:
+                if en_marcha:
+                    _arrancar_tras_copia(ida, ent)
+                    parada = time.time() - inicio
+        os.chmod(a_medias, 0o600)
+        with a_medias.open("rb") as f:
+            huella = hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest") \
+                else hashlib.sha256(f.read()).hexdigest()
+        os.replace(a_medias, d / nombre)
+    finally:
+        a_medias.unlink(missing_ok=True)
+    if en_marcha:
+        host = en_su_dominio(registro(), datos, ent)
+        cam = camino(registro(), datos, ent)
+        for _ in range(30):
+            if app_responde(datos["manifiesto"], ent, host, cam):
+                break
+            time.sleep(2)
+        else:
+            raise Error(f"la copia está hecha, pero {ida} no responde en {ent.upper()} después de arrancarla")
+    return {"fichero": nombre, "bytes": (d / nombre).stat().st_size, "sha256": huella,
+            "version": version["VERSION"], "parada_s": round(parada, 1), "claves_que_faltan": fuera}
+
+
+def hacer_copia(ida: str, ent: str) -> dict:
+    """Una copia ahora. Deja apuntado el resultado, bueno o malo, y borra las viejas."""
+    _app_con_copias(ida, ent)
+    d = _dir_copias(ida, ent)
+    d.mkdir(parents=True, exist_ok=True)
+    for x in (DIR / "copias", d.parent, d):
+        os.chmod(x, 0o700)
+    antes = leer_copia(ida, ent)
+    res = {"fecha": ahora(), "ok": False}
+    with (DIR / "copias" / ".lock").open("w") as cerrojo:
+        try:
+            fcntl.flock(cerrojo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Error("ya se está haciendo otra copia") from None
+        try:
+            res.update(_copiar(ida, ent), ok=True)
+            res["buena"] = {k: res[k] for k in ("fecha", "fichero", "bytes")}
+            dias = cfg().get("COPIAS_DIAS", "")
+            _borrar_viejas(d, int(dias) if dias.isdigit() and int(dias) > 0 else 14)
+            log(f"{ida} {ent}: copia {res['fichero']} ({res['bytes'] // 1024} KB, {res['parada_s']} s parada)")
+            if _destino():
+                try:
+                    _subir_pendientes(ida, ent)
+                    res["fuera"] = True
+                    log(f"{ida} {ent}: copia guardada también fuera del servidor")
+                except Exception as e:   # la de aqui vale: se vuelve a intentar con la siguiente
+                    res["fuera"], res["fuera_error"] = False, str(e)[:300]
+                    log(f"aviso: la copia de {ida} en {ent} no ha salido del servidor: {e}")
+        except Exception as e:
+            res["error"] = str(e)[:300]
+            res["buena"] = antes.get("buena", {})
+            raise
+        finally:
+            escribir(d / "estado.json", json.dumps(res, ensure_ascii=False, indent=1) + "\n", modo=0o600)
+    return res
+
+
+def copias_de_la_noche(momento: _dt.datetime | None = None) -> None:
+    """Un intento por noche y app, a la hora COPIAS_HORA del servidor (03:30 si no se dice)."""
+    momento = momento or _dt.datetime.now().astimezone()
+    hora = cfg().get("COPIAS_HORA", "")
+    h, m = (hora if HORA.match(hora) else "03:30").split(":")
+    toca = momento.replace(hour=int(h), minute=int(m), second=0, microsecond=0)
+    if momento < toca:
+        toca -= _dt.timedelta(days=1)
+    if (momento - toca).total_seconds() > VENTANA_COPIAS:
+        return
+    for ida, datos in registro().items():
+        for ent in datos["copias"]:
+            try:
+                ultima = _dt.datetime.fromisoformat(leer_copia(ida, ent).get("fecha", "").replace("Z", "+00:00"))
+            except ValueError:
+                ultima = None
+            if ultima and ultima >= toca:
+                continue
+            try:
+                hacer_copia(ida, ent)
+            except Exception as e:   # una app que falla no deja a las demas sin copia
+                log(f"aviso: copia de {ida} en {ent}: {e}")
+
+
+def abrir_copia(fichero: str, clave: str, carpeta: str) -> None:
+    f, k, d = Path(fichero), Path(clave), Path(carpeta)
+    if not f.is_file() or not k.is_file():
+        raise Error("no encuentro la copia o el fichero de la clave")
+    if d.exists():
+        raise Error(f"{d} ya existe: di una carpeta nueva")
+    if not _age_al_dia():
+        instalar_age(_age().parent)
+    d.mkdir(parents=True, mode=0o700)
+    try:
+        age = subprocess.Popen([str(_age()), "-d", "-i", str(k), str(f)], stdout=subprocess.PIPE)
+        tar = subprocess.run(["tar", "-xzp", "--numeric-owner", "-C", str(d)], stdin=age.stdout)
+        age.stdout.close()
+        if age.wait() or tar.returncode:
+            raise Error("la copia no se abre: no es su clave o el fichero está dañado")
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    log(f"copia abierta en {d}: copia.json y _data (lo que va en /datos). Bórrala al acabar: ya no está cifrada")
+
+
+def copias(resto: list) -> None:
+    orden = resto[0] if resto else ""
+    if orden == "estado":
+        hay = [(i, e) for i, x in registro().items() for e in x["copias"]]
+        for ida, ent in hay:
+            x = leer_copia(ida, ent)
+            print(f"{ida} {ent}: última buena {(x.get('buena') or {}).get('fecha', 'ninguna')}"
+                  + (f" · el último intento falló: {x.get('error', '')}" if x and not x.get("ok") else "")
+                  + (f" · no salió del servidor: {x.get('fuera_error', '')}" if x.get("fuera") is False else ""))
+        if not hay:
+            print("ninguna app tiene copias cada noche")
+        print("fuera del servidor: " + (_destino().get("S3_CUBO") or "no se guardan ('servidor copias destino')"))
+    elif orden in ("poner", "quitar") and len(resto) == 3:
+        ida, ent = resto[1:]
+        datos = _app_con_copias(ida, ent)
+        lista = [e for e in datos["copias"] if e != ent]
+        if orden == "poner":
+            if not CLAVE_PUBLICA.match(cfg().get("COPIAS_CLAVE_PUBLICA", "")):
+                raise Error("falta COPIAS_CLAVE_PUBLICA (age1pq1...) en servidor.env")
+            if not _age_al_dia():
+                instalar_age(_age().parent)
+            lista.append(ent)
+            _, fuera = sin_secretos(leer_env(_dir_app(ida, ent) / "app.env"))
+            if fuera:
+                log("la copia no lleva estas claves; guárdalas en tu gestor de contraseñas: " + ", ".join(fuera))
+        guardar_registro(datos["manifiesto"], datos.get("repo", ""), datos.get("origen", "panel"), copias=lista)
+        log(f"{ida} {ent}: copia cada noche {'puesta' if orden == 'poner' else 'quitada (las que hay siguen)'}")
+    elif orden == "hacer" and len(resto) == 3:
+        hacer_copia(resto[1], resto[2])
+    elif orden == "destino" and len(resto) == 1:
+        poner_destino()
+    elif orden == "abrir" and len(resto) == 4:
+        abrir_copia(*resto[1:])
+    else:
+        raise Error("servidor copias estado | poner ID ENT | quitar ID ENT | hacer ID ENT | "
+                    "destino | abrir FICHERO CLAVE CARPETA")
+
+
 # ── el panel (portada y Ajustes) ─────────────────────────────────────────────
 
 def escribir_panel(c: dict, version: str) -> Path:
@@ -2734,6 +3150,8 @@ def agente() -> None:
     while True:
         try:
             procesar_peticiones()
+            retomar_copias()
+            copias_de_la_noche()
             aplicar_todo()
             if time.time() - ultima_dominios > CADA_DOMINIOS:
                 ultima_dominios = time.time()
@@ -3008,7 +3426,6 @@ def estado() -> None:
 def comprobar() -> None:
     """Lo que el agente prueba antes de quedarse con una version nueva: que
     el codigo carga y genera una configuracion que nginx acepta, sin tocar nada."""
-    import tempfile
     for ent in cfg()["_gestionados"] or ["dev"]:
         ficheros = ficheros_entrada(ent)
         with tempfile.TemporaryDirectory() as tmp:
@@ -3061,6 +3478,8 @@ def main(argv: list[str]) -> None:
             sys.exit(verificar(resto[0], resto[1] if len(resto) > 1 else ""))
         elif orden == "escaneos":
             escaneos(resto[0] if resto else "")
+        elif orden == "copias":
+            copias(resto)
         elif orden == "peticiones":
             print(procesar_peticiones())
         else:

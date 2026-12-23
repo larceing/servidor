@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """Pruebas de servidor.py sin tocar Docker ni Keycloak (se simulan).
   python -m unittest discover -s pruebas -v"""
+import datetime as dt
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -441,6 +444,177 @@ class LimitesYEscaneos(Base):
             with self.assertRaises(S.Error):
                 S.escaneos("poner")
         self.assertEqual([p for p in (self.tmp / "f2b").rglob("*") if p.is_file()], [])
+
+
+class Copias(Base):
+    """Con tar y age de verdad; Docker, de mentira."""
+
+    def setUp(self):
+        super().setUp()
+        age = os.environ.get("AGE_PRUEBAS", "")
+        if not age:
+            self.skipTest("AGE_PRUEBAS: carpeta con age y age-keygen (servidor.instalar_age)")
+        self.keygen = f"{age}/age-keygen"
+        (self.dir / "bin").mkdir()
+        shutil.copy(f"{age}/age", self.dir / "bin" / "age")
+        self.alta()
+        self.app = S._dir_app("inventario", "dev")
+        self.app.mkdir(parents=True)
+        (self.app / ".env").write_text("IMAGEN=ghcr.io/yo/inventario\nVERSION=sha-1\n")
+        (self.app / "app.env").write_text("KEYCLOAK_ISSUER=https://u/x\nKEYCLOAK_CLIENT_SECRET=secretisimo\n"
+                                          "BROKKR_CLAVE_DATOS=claveprivada\nAPP_URL_PUBLICA=https://dev/x\n")
+        self.datos = self.tmp / "vol" / "_data"
+        (self.datos / "base").mkdir(parents=True)
+        (self.datos / "base" / "1").write_text("paciente inventado")
+        self.privada = self.tmp / "clave.txt"
+        subprocess.run([self.keygen, "-o", str(self.privada)], check=True, capture_output=True)
+        publica = subprocess.run([self.keygen, "-y", str(self.privada)], check=True, capture_output=True, text=True).stdout
+        S.poner_env(self.dir / "servidor.env", {"COPIAS_CLAVE_PUBLICA": publica.strip()})
+        self.ordenes = []
+        real = S.run
+
+        def run(cmd, *a, **k):
+            return f"{self.datos}\n" if cmd[:3] == ["docker", "volume", "inspect"] else real(cmd, *a, **k)
+
+        def dca(ida, ent, *args):
+            self.ordenes.append(args[0])
+            return "abc\n" if args[0] == "ps" else ""
+        for p in (mock.patch.object(S, "run", run), mock.patch.object(S, "_dca", dca), mock.patch.object(S, "log"),
+                  mock.patch.object(S, "app_responde", return_value=True), mock.patch("time.sleep")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _poner(self):
+        S.copias(["poner", "inventario", "dev"])
+
+    def _ficheros(self):
+        return sorted(S._dir_copias("inventario", "dev").glob("*.age"))
+
+    def test_se_cifra_y_se_abre_solo_con_la_clave(self):
+        res = S.hacer_copia("inventario", "dev")
+        self.assertEqual(self.ordenes, ["ps", "stop", "start"])
+        f = self._ficheros()[0]
+        self.assertEqual((f.name, f.stat().st_mode & 0o777), (res["fichero"], 0o600))
+        self.assertNotIn(b"paciente", f.read_bytes())
+        S.abrir_copia(str(f), str(self.privada), str(self.tmp / "abierta"))
+        self.assertEqual((self.tmp / "abierta" / "_data" / "base" / "1").read_text(), "paciente inventado")
+        texto = (self.tmp / "abierta" / "copia.json").read_text()
+        self.assertNotIn("secretisimo", texto)
+        self.assertNotIn("claveprivada", texto)
+        info = json.loads(texto)
+        self.assertEqual(info["claves_que_faltan"], ["BROKKR_CLAVE_DATOS", "KEYCLOAK_CLIENT_SECRET"])
+        self.assertEqual(info["variables"]["KEYCLOAK_ISSUER"], "https://u/x")
+        otra = self.tmp / "otra.txt"
+        subprocess.run([self.keygen, "-o", str(otra)], check=True, capture_output=True)
+        with self.assertRaises(S.Error):
+            S.abrir_copia(str(f), str(otra), str(self.tmp / "no"))
+        self.assertFalse((self.tmp / "no").exists())
+
+    def test_si_falla_la_app_arranca_y_queda_apuntado_con_la_ultima_buena(self):
+        buena = S.hacer_copia("inventario", "dev")
+        with mock.patch.object(S, "_cifrar", side_effect=S.Error("disco roto")), self.assertRaises(S.Error):
+            S.hacer_copia("inventario", "dev")
+        self.assertEqual(self.ordenes[-2:], ["stop", "start"])
+        x = S.leer_copia("inventario", "dev")
+        self.assertEqual((x["ok"], x["error"], x["buena"]["fichero"]), (False, "disco roto", buena["fichero"]))
+        self.assertEqual(list(S._dir_copias("inventario", "dev").glob(".*.tmp")), [])
+
+    def test_si_se_corto_a_medias_se_arranca(self):
+        d = S._dir_copias("inventario", "dev")
+        d.mkdir(parents=True)
+        (d / ".parada").touch()
+        S.retomar_copias()
+        S.retomar_copias()
+        self.assertEqual(self.ordenes, ["start"])
+
+    def test_una_app_parada_se_copia_sin_arrancarla(self):
+        with mock.patch.object(S, "_dca", side_effect=lambda *a: self.ordenes.append(a[2]) or ""):
+            S.hacer_copia("inventario", "dev")
+        self.assertEqual(self.ordenes, ["ps"])
+
+    def test_una_por_noche_y_solo_donde_esta_puesta(self):
+        zona = dt.timezone.utc
+        noche = dt.datetime(2030, 5, 2, 3, 31, tzinfo=zona)
+        with mock.patch.object(S, "hacer_copia") as hacer:
+            S.copias_de_la_noche(noche)
+            hacer.assert_not_called()
+            self._poner()
+            S.copias_de_la_noche(noche.replace(hour=3, minute=0))
+            S.copias_de_la_noche(noche.replace(hour=12))   # nunca de día
+            hacer.assert_not_called()
+            S.copias_de_la_noche(noche)
+            hacer.assert_called_once_with("inventario", "dev")
+            S._dir_copias("inventario", "dev").mkdir(parents=True)
+            (S._dir_copias("inventario", "dev") / "estado.json").write_text('{"fecha": "2030-05-02T03:30:10Z", "ok": false}')
+            S.copias_de_la_noche(noche)   # ya se intentó esta noche, aunque fallara
+            self.assertEqual(hacer.call_count, 1)
+            S.copias_de_la_noche(noche + dt.timedelta(days=1))
+            self.assertEqual(hacer.call_count, 2)
+
+    def test_volver_a_registrar_la_app_no_quita_las_copias(self):
+        self._poner()
+        self.alta(nombre="Otro")
+        self.assertEqual(S.registro()["inventario"]["copias"], ["dev"])
+        self.assertIn("dev", next(a for a in S.catalogo()["apps"] if a["id"] == "inventario")["copias_estado"])
+        S.copias(["quitar", "inventario", "dev"])
+        self.assertEqual(S.registro()["inventario"]["copias"], [])
+
+    def test_borra_las_viejas_menos_las_ultimas(self):
+        d = S._dir_copias("inventario", "dev")
+        d.mkdir(parents=True)
+        for i in range(5):
+            f = d / f"inventario-dev-2020010{i + 1}-000000.tar.gz.age"
+            f.touch()
+            os.utime(f, (1, 1))
+        S.hacer_copia("inventario", "dev")
+        self.assertEqual([f.name[15:23] for f in self._ficheros()[:2]], ["20200104", "20200105"])
+        self.assertEqual(len(self._ficheros()), 3)
+
+    ACCESO = {"S3_DIRECCION": "https://cuenta.eu.ejemplo.com", "S3_CUBO": "copias", "S3_REGION": "auto",
+              "S3_CLAVE_ID": "AKIDEXAMPLE12345", "S3_CLAVE_SECRETA": "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"}
+
+    def test_salen_del_servidor_y_las_que_fallan_se_reintentan(self):
+        S.hacer_copia("inventario", "dev")
+        self.assertNotIn("fuera", S.leer_copia("inventario", "dev"))
+        with mock.patch.object(S, "subir"):
+            S.guardar_destino(self.ACCESO)
+        self.assertEqual((self.dir / ".copias.env").stat().st_mode & 0o777, 0o600)
+        with mock.patch.object(S, "subir", side_effect=S.Error("sin red")):
+            S.hacer_copia("inventario", "dev")
+        x = S.leer_copia("inventario", "dev")
+        self.assertEqual((x["ok"], x["fuera"], x["fuera_error"]), (True, False, "sin red"))
+        with mock.patch.object(S, "subir") as subir:
+            S._subir_pendientes("inventario", "dev")
+            subidas = [c.args[1] for c in subir.call_args_list]
+            self.assertEqual(subidas, [f"inventario/dev/{f.name}" for f in self._ficheros()])
+            S._subir_pendientes("inventario", "dev")
+            self.assertEqual(subir.call_count, len(subidas))
+
+    def test_un_acceso_que_no_funciona_no_se_guarda(self):
+        with mock.patch.object(S, "subir", side_effect=S.Error("403 AccessDenied")), self.assertRaises(S.Error):
+            S.guardar_destino(self.ACCESO)
+        with mock.patch.object(S, "subir") as subir, self.assertRaises(S.Error):
+            S.guardar_destino({**self.ACCESO, "S3_DIRECCION": "http://cuenta.ejemplo.com"})
+        subir.assert_not_called()
+        self.assertFalse((self.dir / ".copias.env").exists())
+
+    def test_firma_s3(self):   # la misma que da botocore
+        f = S.firma_s3(self.ACCESO, "cuenta.eu.ejemplo.com", "/copias/inventario/dev/a.tar.gz.age", "ab" * 32, "20300501T033010Z")
+        self.assertTrue(f.endswith("Signature=15aba272455dab86a89dc51ffa9ec596e6aca3db1899862e599a74bb238a302b"), f)
+
+    def test_solo_vale_una_clave_publica_de_las_nuevas(self):
+        vieja = subprocess.run([self.keygen, "-pq=false"], check=True, capture_output=True, text=True).stdout
+        vieja = re.search(r"public key: (\S+)", vieja)[1]
+        for mala in ("", "AGE-SECRET-KEY-PQ-1X", vieja):
+            S.poner_env(self.dir / "servidor.env", {"COPIAS_CLAVE_PUBLICA": mala})
+            with self.assertRaises(S.Error):
+                self._poner()
+
+    def test_un_age_que_no_es_el_revisado_no_se_instala(self):
+        with mock.patch("urllib.request.urlopen") as abrir, self.assertRaises(S.Error):
+            abrir.return_value.__enter__.return_value.read.return_value = b"otra cosa"
+            S.instalar_age(self.tmp / "bin")
+        self.assertFalse((self.tmp / "bin").exists())
 
 
 class Catalogo(Base):

@@ -421,6 +421,24 @@ class Principal(unittest.TestCase):
         self.assertEqual(r.status_code, 403)
         self.assertNotIn('class="parte"', r.text)
 
+    def test_ajustes_ensena_como_va_la_copia(self):
+        cat = json.loads(json.dumps(CATALOGO))
+        app = cat["apps"][0]
+        app["despliegue"] = {"tipo": "servidor", "imagen": "ghcr.io/yo/x"}
+
+        def ver(estado):
+            app["copias_estado"] = estado
+            poner_catalogo(cat)
+            with mock.patch.object(panel, "version_en", sin_versiones):
+                return cliente("henry", ["/IT"]).get("/ajustes/").text
+        self.assertNotIn("copia", ver({}).lower().split('id="anadir"')[0].split('id="aplicaciones"')[1])
+        self.assertIn("Aún no hay ninguna copia", ver({"dev": {}}))
+        t = ver({"dev": {"ok": False, "error": "poco disco <b>", "buena": {"fecha": "2030-05-01T03:30:10Z"}}})
+        self.assertIn("La última copia falló: poco disco &lt;b&gt;", t)
+        self.assertIn("Última copia buena: 2030-05-01", t)
+        self.assertNotIn("No salió del servidor", t)
+        self.assertIn("No salió del servidor", ver({"dev": {"ok": True, "fuera": False, "buena": {"fecha": "2030-05-01"}}}))
+
     def test_dos_apps_con_el_mismo_nombre_ensenan_su_ruta(self):
         cat = json.loads(json.dumps(CATALOGO))
         cat["entradas"]["dev"][1]["nombre"] = cat["entradas"]["dev"][0]["nombre"]

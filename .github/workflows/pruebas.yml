@@ -21,6 +21,10 @@ jobs:
           cache: pip
           cache-dependency-path: panel/requirements.txt
       - run: pip install -r panel/requirements.txt
+      - name: age (las pruebas de las copias cifran de verdad)
+        run: |
+          python -c "import servidor, pathlib; servidor.instalar_age(pathlib.Path('/tmp/age'), ('age', 'age-keygen'))"
+          echo AGE_PRUEBAS=/tmp/age >> "$GITHUB_ENV"
       - name: servidor.py
         run: python -m unittest discover -s pruebas -v
       - name: panel (portada y Ajustes)
