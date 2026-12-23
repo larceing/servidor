@@ -316,16 +316,16 @@ class Entrada(Base):
         def falso(metodo, ruta, datos=None, token=""):
             if metodo == "GET":
                 return hosts
-            puestos.append((ruta.rsplit("/", 1)[-1], datos["advanced_config"]))
+            puestos.append((ruta.rsplit("/", 1)[-1], datos))
             return respuesta or {}
         with mock.patch.object(S, "_npm", side_effect=falso), mock.patch.object(S, "npm_token", return_value="t"):
             try:
-                S.npm_hsts()
+                S.npm_https()
             except S.Error:
                 puestos.append("error")
         return puestos
 
-    def test_hsts_solo_donde_ya_se_obliga_a_https(self):
+    def test_https_obligatorio_y_hsts_donde_hay_certificado(self):
         ssl = {"certificate_id": 3, "ssl_forced": True, "enabled": True}
         linea = 'more_set_headers "Strict-Transport-Security: max-age=604800";'
         hosts = [
@@ -335,14 +335,17 @@ class Entrada(Base):
             {**ssl, "id": 4, "advanced_config": 'add_header Strict-Transport-Security "max-age=9" always;'},
             {**ssl, "id": 5, "hsts_enabled": True},
             {**ssl, "id": 6, "ssl_forced": False},
+            {**ssl, "id": 8, "enabled": False},
             {**ssl, "id": 7, "certificate_id": 0},
         ]
-        self.assertEqual(self._hsts(hosts), [("1", "proxy_buffer_size 128k;\n" + linea), ("3", "x;\n" + linea)])
+        self.assertEqual(self._hsts(hosts), [
+            ("1", {"advanced_config": "proxy_buffer_size 128k;\n" + linea}), ("3", {"advanced_config": "x;\n" + linea}),
+            ("6", {"ssl_forced": True, "advanced_config": linea})])
 
     def test_hsts_vuelve_atras_si_npm_no_lo_acepta(self):
-        h = {"id": 1, "certificate_id": 3, "ssl_forced": True, "advanced_config": "x;", "domain_names": ["a.b"]}
+        h = {"id": 1, "certificate_id": 3, "ssl_forced": False, "advanced_config": "x;", "domain_names": ["a.b"]}
         puestos = self._hsts([h, {**h, "id": 2}], {"meta": {"nginx_online": False}})
-        self.assertEqual(puestos[1:], [("1", "x;"), "error"])   # y el segundo no se toca
+        self.assertEqual(puestos[1:], [("1", {"ssl_forced": False, "advanced_config": "x;"}), "error"])   # y el segundo no se toca
 
     def test_hsts_segundos(self):
         self.assertIn("max-age=0\"", S.linea_hsts({"HSTS_SEGUNDOS": "0"}))

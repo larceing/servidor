@@ -221,8 +221,9 @@ sistema (p. ej. el editor de n8n): Ajustes → *Solo IT* → dominio y rutas abi
   `fail2ban-client set servidor-escaneos unbanip <IP>`. Tras añadir un dominio nuevo,
   `servidor escaneos poner` otra vez para que lea también su registro. Marcha atrás:
   `servidor escaneos quitar`.
-- **HSTS**: el agente lo pone al arrancar en todos los hosts de Nginx Proxy Manager que ya
-  obligan a HTTPS, y sustituye al que mande la app. `HSTS_SEGUNDOS` en `servidor.env`: por
+- **Siempre por HTTPS**: al arrancar, el agente deja todos los hosts de Nginx Proxy Manager con
+  certificado de forma que `http://` lleve a `https://`, y les pone HSTS (sustituye al que mande
+  la app). `HSTS_SEGUNDOS` en `servidor.env`: por
   defecto 604800 (una semana). Los navegadores lo recuerdan ese tiempo aunque se quite; `0`
   les dice que lo olviden. Tras cambiarlo, `systemctl restart servidor-agente`.
 - **Registros**: los contenedores que crea el servidor guardan como mucho 50 MB cada uno

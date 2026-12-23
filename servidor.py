@@ -1432,14 +1432,15 @@ NPM_NO_INDEXAR = 'more_set_headers "X-Robots-Tag: noindex, nofollow";'
 NPM_NO_INDEXAR_VIEJO = 'add_header X-Robots-Tag "noindex, nofollow" always;'   # el de #27, que no llegaba
 
 
-def _npm_cabecera(h: dict, nuevo: str, token: str) -> None:
-    """Cambia el advanced_config de un host; si NPM no lo acepta (deja el host caído),
-    vuelve al de antes y no sigue con los demás."""
+def _npm_cambiar(h: dict, nuevo: dict, token: str) -> None:
+    """Cambia unos campos de un host; si NPM no lo acepta (deja el host caído),
+    vuelve a los de antes y no sigue con los demás."""
     ruta = f"/api/nginx/proxy-hosts/{int(h['id'])}"
-    r = _npm("PUT", ruta, {"advanced_config": nuevo}, token=token) or {}
+    r = _npm("PUT", ruta, nuevo, token=token) or {}
     if (r.get("meta") or {}).get("nginx_online") is False:
-        _npm("PUT", ruta, {"advanced_config": h.get("advanced_config") or ""}, token=token)
-        raise Error(f"{', '.join(h.get('domain_names') or [])}: Nginx Proxy Manager no acepta la cabecera "
+        antes = {"advanced_config": h.get("advanced_config") or "", "ssl_forced": bool(h.get("ssl_forced"))}
+        _npm("PUT", ruta, {k: antes[k] for k in nuevo}, token=token)
+        raise Error(f"{', '.join(h.get('domain_names') or [])}: Nginx Proxy Manager no acepta el cambio "
                     f"({str((r.get('meta') or {}).get('nginx_err') or '')[:200]}); vuelto a lo de antes")
 
 
@@ -1457,22 +1458,26 @@ def linea_hsts(c: dict) -> str:
     return f'more_set_headers "Strict-Transport-Security: max-age={int(valor)}";'
 
 
-def npm_hsts() -> int:
-    """Pone HSTS en los hosts de Nginx Proxy Manager que ya obligan a HTTPS. Los que lo
-    lleven puesto a mano o con el botón de NPM se dejan. Devuelve cuántos cambia."""
+def npm_https() -> int:
+    """En cada host de Nginx Proxy Manager con certificado: http:// lleva siempre a
+    https:// (si no, se puede llegar al login sin cifrar) y HSTS. El HSTS que ya venga
+    puesto a mano o con el botón de NPM se deja. Devuelve cuántos cambia."""
     linea = linea_hsts(cfg())
     token = npm_token()
     hechos = 0
     for h in _npm("GET", "/api/nginx/proxy-hosts", token=token):
+        if not h.get("enabled", True) or not h.get("certificate_id"):
+            continue
+        nuevo = {} if h.get("ssl_forced") else {"ssl_forced": True}
         antes = h.get("advanced_config") or ""
-        if not h.get("enabled", True) or not h.get("certificate_id") or not h.get("ssl_forced") or h.get("hsts_enabled"):
-            continue
         resto = "\n".join(l for l in antes.splitlines() if not HSTS_LINEA.match(l))
-        if linea in antes.splitlines() or "strict-transport-security" in resto.lower():
-            continue
-        _npm_cabecera(h, (resto.rstrip("\n") + "\n" if resto.strip() else "") + linea, token)
-        hechos += 1
-    log(f"Nginx Proxy Manager: HSTS puesto o cambiado en {hechos} host(s)")
+        if not (h.get("hsts_enabled") or linea in antes.splitlines() or "strict-transport-security" in resto.lower()):
+            nuevo["advanced_config"] = (resto.rstrip("\n") + "\n" if resto.strip() else "") + linea
+        if nuevo:
+            _npm_cambiar(h, nuevo, token)
+            log(f"{', '.join(h.get('domain_names') or [])}: siempre por HTTPS")
+            hechos += 1
+    log(f"Nginx Proxy Manager: HTTPS obligatorio y HSTS, {hechos} host(s) cambiados")
     return hechos
 
 
@@ -1494,7 +1499,7 @@ def npm_no_indexar_internos() -> int:
         if "X-Robots-Tag" in extra:   # ya lo resuelve a su manera: no se toca
             continue
         nuevo = (extra.rstrip("\n") + "\n" if extra.strip() else "") + NPM_NO_INDEXAR
-        _npm_cabecera(h, nuevo, token)
+        _npm_cambiar(h, {"advanced_config": nuevo}, token)
         log(f"{', '.join(doms)}: fuera de los buscadores (X-Robots-Tag en Nginx Proxy Manager)")
         hechos += 1
     log(f"Nginx Proxy Manager: {hechos} host(s) de {dominio_interno(c)} puestos fuera de los buscadores")
@@ -2320,7 +2325,7 @@ def sincronizar_dominio(ida: str, primera: bool = False) -> dict:
             aplicar_entrada("pro")
         guardar_registro(m, datos.get("repo", ""), datos.get("origen", "panel"), npm_antes=antes)
         log(f"{dom} iba a {antes['host']}:{antes['puerto']} (no se toca; «Quitar su dominio» vuelve ahí)")
-    for que, poner in (("noindex", npm_no_indexar_internos), ("HSTS", npm_hsts)):
+    for que, poner in (("noindex", npm_no_indexar_internos), ("HTTPS", npm_https)):
         try:
             poner()
         except Error as e:
@@ -2718,7 +2723,7 @@ def agente() -> None:
             login_y_movil_de(ida)
     except Error as e:
         log(f"aviso: login de Keycloak: {e}")
-    for que, poner in (("noindex", npm_no_indexar_internos), ("HSTS", npm_hsts)):
+    for que, poner in (("noindex", npm_no_indexar_internos), ("HTTPS", npm_https)):
         try:
             poner()
         except Error as e:
