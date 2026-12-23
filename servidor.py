@@ -45,14 +45,17 @@ import datetime as _dt
 import fcntl
 import hashlib
 import ipaddress
+import io
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -2569,12 +2572,49 @@ def aplicar_todo() -> None:
 # (COPIAS_CLAVE_PUBLICA): la privada, la unica que las abre, no esta en el servidor.
 # Las claves de la app (CLAVE, SECRET, TOKEN...) no van dentro: solo sus nombres.
 
-CLAVE_PUBLICA = re.compile(r"^age1[02-9ac-hj-np-z]{58}\Z")
+# Solo claves de age que resisten a un ordenador cuantico (age1pq1...): son datos que no caducan.
+CLAVE_PUBLICA = re.compile(r"^age1pq1[02-9ac-hj-np-z]{1900,2000}\Z")
+AGE_VERSION = "v1.4.0"             # el de los repositorios de Ubuntu y Debian es anterior a esas claves
+AGE_SHA256 = {"amd64": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+              "arm64": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436"}
 HORA = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)\Z")
 VARIABLE_SECRETA = re.compile(r"CLAVE|CONTRASE|SECRET|TOKEN|PASS|KEY(?!CLOAK)|PWD|CREDEN|DATABASE_URL|_DSN", re.I)
 URL_CON_CLAVE = re.compile(r"://[^/\s]*:[^/\s]*@")
 VENTANA_COPIAS = 3 * 3600          # si a su hora el servidor estaba apagado, solo se recupera en este rato
 COPIAS_MINIMAS = 3                 # por viejas que sean, las ultimas no se borran
+
+
+def _age() -> Path:
+    return DIR / "bin" / "age"
+
+
+def instalar_age(carpeta: Path, programas: tuple = ("age",)) -> None:
+    """age de su pagina oficial, solo si es exactamente el fichero que se reviso (sha256)."""
+    maquina = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "")
+    if not maquina:
+        raise Error(f"no hay age para este procesador ({platform.machine()})")
+    url = f"https://github.com/FiloSottile/age/releases/download/{AGE_VERSION}/age-{AGE_VERSION}-linux-{maquina}.tar.gz"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - direccion fija
+            datos = r.read()
+    except (urllib.error.URLError, OSError) as e:
+        raise Error(f"no puedo descargar age: {e}") from None
+    if hashlib.sha256(datos).hexdigest() != AGE_SHA256[maquina]:
+        raise Error("el age descargado no es el esperado: no se instala")
+    carpeta.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(datos)) as t:
+        for p in programas:
+            tmp = carpeta / f".{p}.tmp"
+            tmp.write_bytes(t.extractfile(f"age/{p}").read())
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, carpeta / p)
+
+
+def _age_al_dia() -> bool:
+    try:
+        return run([str(_age()), "--version"]).strip() == AGE_VERSION
+    except (Error, OSError):
+        return False
 
 
 def _dir_copias(ida: str, ent: str) -> Path:
@@ -2615,7 +2655,7 @@ def _cifrar(origenes: list, clave: str, destino: Path) -> None:
     with tempfile.TemporaryFile() as errores:
         tar = subprocess.Popen(orden, stdout=subprocess.PIPE, stderr=errores)
         try:
-            age = subprocess.run(["age", "-r", clave, "-o", str(destino)], stdin=tar.stdout,
+            age = subprocess.run([str(_age()), "-r", clave, "-o", str(destino)], stdin=tar.stdout,
                                  stdout=subprocess.DEVNULL, stderr=errores, timeout=1800)
         finally:
             tar.stdout.close()
@@ -2667,9 +2707,9 @@ def _copiar(ida: str, ent: str) -> dict:
     c = cfg()
     clave = c.get("COPIAS_CLAVE_PUBLICA", "")
     if not CLAVE_PUBLICA.match(clave):
-        raise Error("falta COPIAS_CLAVE_PUBLICA (age1...) en servidor.env")
-    if not shutil.which("age"):
-        raise Error("falta el programa age (lo instala 'servidor copias poner')")
+        raise Error("falta COPIAS_CLAVE_PUBLICA (age1pq1...) en servidor.env")
+    if not _age_al_dia():
+        instalar_age(_age().parent)
     app, d = _dir_app(ida, ent), _dir_copias(ida, ent)
     volumen = f"{ida.replace('.', '-')}-{ent}_datos"
     origen = Path(run(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", volumen]).strip())
@@ -2779,9 +2819,11 @@ def abrir_copia(fichero: str, clave: str, carpeta: str) -> None:
         raise Error("no encuentro la copia o el fichero de la clave")
     if d.exists():
         raise Error(f"{d} ya existe: di una carpeta nueva")
+    if not _age_al_dia():
+        instalar_age(_age().parent)
     d.mkdir(parents=True, mode=0o700)
     try:
-        age = subprocess.Popen(["age", "-d", "-i", str(k), str(f)], stdout=subprocess.PIPE)
+        age = subprocess.Popen([str(_age()), "-d", "-i", str(k), str(f)], stdout=subprocess.PIPE)
         tar = subprocess.run(["tar", "-xzp", "--numeric-owner", "-C", str(d)], stdin=age.stdout)
         age.stdout.close()
         if age.wait() or tar.returncode:
@@ -2808,9 +2850,9 @@ def copias(resto: list) -> None:
         lista = [e for e in datos["copias"] if e != ent]
         if orden == "poner":
             if not CLAVE_PUBLICA.match(cfg().get("COPIAS_CLAVE_PUBLICA", "")):
-                raise Error("falta COPIAS_CLAVE_PUBLICA (age1...) en servidor.env")
-            if not shutil.which("age"):
-                run(["apt-get", "install", "-y", "-q", "age"], timeout=600)
+                raise Error("falta COPIAS_CLAVE_PUBLICA (age1pq1...) en servidor.env")
+            if not _age_al_dia():
+                instalar_age(_age().parent)
             lista.append(ent)
             _, fuera = sin_secretos(leer_env(_dir_app(ida, ent) / "app.env"))
             if fuera:

@@ -237,12 +237,14 @@ se para unos segundos para que su base de datos quede entera, se copia su `/dato
 La copia se cifra con [age](https://age-encryption.org) según se hace, en
 `/opt/apps/servidor/copias/<id>/<ENT>/`, solo para root.
 
-- **La clave que las abre no está en el servidor.** Se crea fuera con `age-keygen` y se guarda en un
-  gestor de contraseñas; en `servidor.env` va solo la pública, `COPIAS_CLAVE_PUBLICA=age1…`. Si se
+- **La clave que las abre no está en el servidor.** Se crea fuera con `age-keygen` (1.4 o
+  posterior: solo valen claves que resisten a un ordenador cuántico) y se guarda en un
+  gestor de contraseñas; en `servidor.env` va solo la pública, `COPIAS_CLAVE_PUBLICA=age1pq1…`. Si se
   pierde la privada, las copias no se abren.
 - **Las claves de la app no van dentro** (variables con `CLAVE`, `SECRET`, `TOKEN`…): la copia lleva
   solo sus nombres. Las que cifran datos hay que guardarlas aparte **antes** de fiarse de la copia.
 - `servidor copias poner ID ENT` / `quitar ID ENT` / `estado` / `hacer ID ENT` (una ahora).
+- El servidor instala él mismo `age` en `bin/`, una versión fija y comprobada (`AGE_VERSION`).
 - `COPIAS_HORA` (por defecto `03:30`, hora del servidor) y `COPIAS_DIAS` (14; las 3 últimas no se
   borran nunca). Un intento por noche; Ajustes enseña la fecha de la última buena y si falló.
 - **Todavía no salen del servidor**: hay que llevarlas fuera aparte.
@@ -269,6 +271,7 @@ Aparte, solo para root: `.npm.env` (acceso a Nginx Proxy Manager) y `.cloudflare
 
 ```bash
 pip install -r panel/requirements.txt
-python -m unittest discover -s pruebas -v
+python -c "import servidor, pathlib; servidor.instalar_age(pathlib.Path('/tmp/age'), ('age', 'age-keygen'))"   # para las pruebas de las copias
+AGE_PRUEBAS=/tmp/age python -m unittest discover -s pruebas -v
 (cd panel && python -m unittest discover -s tests -v)
 ```

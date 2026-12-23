@@ -451,8 +451,12 @@ class Copias(Base):
 
     def setUp(self):
         super().setUp()
-        if not (shutil.which("age") and shutil.which("age-keygen")):
-            self.skipTest("falta age")
+        age = os.environ.get("AGE_PRUEBAS", "")
+        if not age:
+            self.skipTest("AGE_PRUEBAS: carpeta con age y age-keygen (servidor.instalar_age)")
+        self.keygen = f"{age}/age-keygen"
+        (self.dir / "bin").mkdir()
+        shutil.copy(f"{age}/age", self.dir / "bin" / "age")
         self.alta()
         self.app = S._dir_app("inventario", "dev")
         self.app.mkdir(parents=True)
@@ -463,8 +467,8 @@ class Copias(Base):
         (self.datos / "base").mkdir(parents=True)
         (self.datos / "base" / "1").write_text("paciente inventado")
         self.privada = self.tmp / "clave.txt"
-        subprocess.run(["age-keygen", "-o", str(self.privada)], check=True, capture_output=True)
-        publica = subprocess.run(["age-keygen", "-y", str(self.privada)], check=True, capture_output=True, text=True).stdout
+        subprocess.run([self.keygen, "-o", str(self.privada)], check=True, capture_output=True)
+        publica = subprocess.run([self.keygen, "-y", str(self.privada)], check=True, capture_output=True, text=True).stdout
         S.poner_env(self.dir / "servidor.env", {"COPIAS_CLAVE_PUBLICA": publica.strip()})
         self.ordenes = []
         real = S.run
@@ -501,7 +505,7 @@ class Copias(Base):
         self.assertEqual(info["claves_que_faltan"], ["BROKKR_CLAVE_DATOS", "KEYCLOAK_CLIENT_SECRET"])
         self.assertEqual(info["variables"]["KEYCLOAK_ISSUER"], "https://u/x")
         otra = self.tmp / "otra.txt"
-        subprocess.run(["age-keygen", "-o", str(otra)], check=True, capture_output=True)
+        subprocess.run([self.keygen, "-o", str(otra)], check=True, capture_output=True)
         with self.assertRaises(S.Error):
             S.abrir_copia(str(f), str(otra), str(self.tmp / "no"))
         self.assertFalse((self.tmp / "no").exists())
@@ -566,10 +570,19 @@ class Copias(Base):
         self.assertEqual([f.name[15:23] for f in self._ficheros()[:2]], ["20200104", "20200105"])
         self.assertEqual(len(self._ficheros()), 3)
 
-    def test_sin_clave_publica_no_se_ponen(self):
-        S.poner_env(self.dir / "servidor.env", {"COPIAS_CLAVE_PUBLICA": "AGE-SECRET-KEY-1X"})
-        with self.assertRaises(S.Error):
-            self._poner()
+    def test_solo_vale_una_clave_publica_de_las_nuevas(self):
+        vieja = subprocess.run([self.keygen, "-pq=false"], check=True, capture_output=True, text=True).stdout
+        vieja = re.search(r"public key: (\S+)", vieja)[1]
+        for mala in ("", "AGE-SECRET-KEY-PQ-1X", vieja):
+            S.poner_env(self.dir / "servidor.env", {"COPIAS_CLAVE_PUBLICA": mala})
+            with self.assertRaises(S.Error):
+                self._poner()
+
+    def test_un_age_que_no_es_el_revisado_no_se_instala(self):
+        with mock.patch("urllib.request.urlopen") as abrir, self.assertRaises(S.Error):
+            abrir.return_value.__enter__.return_value.read.return_value = b"otra cosa"
+            S.instalar_age(self.tmp / "bin")
+        self.assertFalse((self.tmp / "bin").exists())
 
 
 class Catalogo(Base):
