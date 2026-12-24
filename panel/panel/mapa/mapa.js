@@ -5,6 +5,8 @@
 //   datos.piezas     [{id, sitio, nombre, corto, planta, zona, cliente, tipos, icono|simbolo, desc,
 //                      s, que, datos: [[nombre, valor]], version, mem, tope}]
 //                    s = viva | aviso | caida | abre (contesta, pero nadie comprueba que vaya bien) | sinvig (no se sabe)
+//                    un valor de `datos` puede ser {t: segundos}: una fecha, que sale en la hora de quien mira
+//                    pasadas = sus últimas ejecuciones, una letra por cada una (v bien, c fallo), si es un flujo
 //   datos.conexiones [{de, a, si, corta, base, ficha}]  `de` usa `a`; `si` = qué pasa si falla;
 //   datos.cambios    [{t, id, nombre, s, que}]  lo que ha caído o se ha recuperado, lo último primero
 //   pieza.historia   [estado…] sus últimos latidos; pieza.dia y pieza.mes = % de los latidos que fueron bien
@@ -12,6 +14,7 @@
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const TXT = { viva: 'Bien', aviso: 'Aviso', caida: 'Fallo', abre: 'Solo contesta', sinvig: 'Sin vigilar' }, PESO = { caida: 0, aviso: 1, sinvig: 2, abre: 3, viva: 4 };
+const fecha = t => new Date(t * 1000).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), valor = v => v?.t ? fecha(v.t) : v;
 const llano = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** El estado de cada pieza: el suyo, y si algo falla (o se simula), a quién alcanza. */
@@ -79,12 +82,12 @@ export async function montarMapa(raiz, datos, op = {}) {
     <div class="m-tabla" hidden></div>
     <div class="m-panel" aria-label="Detalle" tabindex="-1"></div>
     <div class="m-sim" role="group" aria-label="Simulacro" hidden><span></span><button data-fin>Quitar la prueba</button></div>
-    <dialog class="m-ayuda" aria-labelledby="m-ayuda-t"><h2 id="m-ayuda-t">Cómo se usa el mapa</h2><dl>${[['Bien', 'Se ha comprobado que funciona.'], ['Solo contesta', 'Abre su puerto, pero nada comprueba que vaya bien por dentro.'], ['Aviso', 'Funciona, pero conviene mirarlo.'], ['Fallo', 'No funciona, o abre otra cosa.'], ['Sin vigilar', 'No se sabe cómo está. No quiere decir que vaya bien.'], ['¿Y si falla?', 'Elige una pieza y mira a quién afectaría. Es una prueba: no para nada en el servidor.'], ['Tabla', 'Para ordenar y comparar todas las piezas.'], ['Latidos', 'La última hora, minuto a minuto.'], ['Quién lo ve', 'Solo IT. El permiso se vuelve a comprobar cada 15 minutos.']].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl><form method="dialog"><button class="cerrar">Cerrar</button></form></dialog>`;
+    <dialog class="m-ayuda" aria-labelledby="m-ayuda-t"><h2 id="m-ayuda-t">Cómo se usa el mapa</h2><dl>${[['Bien', 'Se ha comprobado que funciona.'], ['Solo contesta', 'Abre su puerto, pero nada comprueba que vaya bien por dentro.'], ['Aviso', 'Funciona, pero conviene mirarlo.'], ['Fallo', 'No funciona, o abre otra cosa.'], ['Sin vigilar', 'No se sabe cómo está. No quiere decir que vaya bien.'], ['¿Y si falla?', 'Elige una pieza y mira a quién afectaría. Es una prueba: no para nada en el servidor.'], ['Tabla', 'Para ordenar y comparar todas las piezas.'], ['Latidos', 'La última hora, minuto a minuto.'], ['Flujos y tareas', 'Los flujos activos de n8n y las tareas del servidor. Cuenta cómo acabó su última ejecución, no lo que hacen por dentro.'], ['Quién lo ve', 'Solo IT. El permiso se vuelve a comprobar cada 15 minutos.']].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl><form method="dialog"><button class="cerrar">Cerrar</button></form></dialog>`;
   const q = s => raiz.querySelector(s), nom = id => P[id].nombre, planta = id => datos.plantas.find(x => x.id === P[id].planta).nombre;
   const ico = id => `<span class="m-ico ${E.est[id].s}" style="--c:var(--${E.est[id].s})">${P[id].icono ? `<img src="${esc(P[id].icono)}" alt="">` : esc(P[id].nombre[0])}</span>`;
   const fila = (id, sub) => `<li><button class="f" data-id="${esc(id)}">${ico(id)}<span>${esc(nom(id))}<small>${esc(sub)}</small></span></button></li>`;
   const texto = id => E.est[id].que || { viva: 'Responde bien', abre: 'Contesta, pero nada comprueba que vaya bien', sinvig: 'En marcha, pero nada comprueba que vaya bien' }[E.est[id].s] || TXT[E.est[id].s];
-  const pasa = (p, sinTipo) => (sinTipo || !S.tipo || p.tipos.includes(S.tipo)) && (!S.cliente || p.cliente === S.cliente) && (!S.estado || E.est[p.id].s === S.estado) && (!S.q || llano([p.nombre, p.desc, p.cliente, p.zona, ...(p.datos || []).flat()].join(' ')).includes(llano(S.q)));
+  const pasa = (p, sinTipo) => (sinTipo || !S.tipo || p.tipos.includes(S.tipo)) && (!S.cliente || p.cliente === S.cliente) && (!S.estado || E.est[p.id].s === S.estado) && (!S.q || llano([p.nombre, p.desc, p.cliente, p.zona, ...(p.datos || []).flat().map(valor)].join(' ')).includes(llano(S.q)));
   const cuenta = l => { const c = { caida: 0, aviso: 0, sinvig: 0, abre: 0, viva: 0 }; l.forEach(p => c[E.est[p.id].s]++); return c; };
   const n = (k, u, v) => k + ' ' + (k === 1 ? u : v);
 
@@ -114,7 +117,7 @@ export async function montarMapa(raiz, datos, op = {}) {
 
   // como en Uptime Kuma: una fila por pieza con sus últimos latidos
   const pct = v => v == null ? '–' : String(Math.floor(v * 100) / 100).replace('.', ',') + ' %';
-  const tira = p => `<span class="m-tira" role="img" aria-label="Últimos ${p.historia.length} latidos: ${n(p.historia.filter(x => x === 'caida').length, 'fallo', 'fallos')}">${[...Array(Math.max(0, 60 - p.historia.length)).fill(''), ...p.historia].map(x => `<i class="${x || 'nada'}"></i>`).join('')}</span>`;
+  const tiraDe = (l, que) => `<span class="m-tira" role="img" aria-label="${l.length} ${que}: ${n(l.filter(x => x === 'caida').length, 'fallo', 'fallos')}">${[...Array(Math.max(0, 60 - l.length)).fill(''), ...l].map(x => `<i class="${x || 'nada'}"></i>`).join('')}</span>`, tira = p => tiraDe(p.historia, 'latidos');
   function latidos(vis) {
     const l = [...vis].sort((a, b) => PESO[E.est[a.id].s] - PESO[E.est[b.id].s] || a.nombre.localeCompare(b.nombre, 'es'));
     q('.m-tabla').innerHTML = `<p class="m-nota">Cada barra es un latido: uno por minuto, la última hora. El porcentaje es la parte de los latidos que fue bien${datos.desde ? `, desde el ${esc(datos.desde.split('-').reverse().join('/'))} como mucho` : ''}.</p><div class="m-lat m-latc" aria-hidden="true"><span>Estado</span><span>Nombre</span><span>Última hora</span><span class="num">24 horas</span><span class="num">30 días</span></div><ul class="m-lat">${l.map(p => { const s = E.est[p.id].s;
@@ -128,7 +131,8 @@ export async function montarMapa(raiz, datos, op = {}) {
       const usa = datos.conexiones.filter(x => x.de === id && P[x.a]), la = datos.conexiones.filter(x => x.a === id && P[x.de]), so = x => x.ficha ? ' (según su ficha)' : '';
       h = `<button data-volver>Volver</button><div class="m-tit">${ico(id)}<div><h3>${esc(p.nombre)}</h3><span class="s">${esc([planta(id), p.cliente].filter(Boolean).join(' · '))}</span></div></div><p>${esc(p.desc)}</p>
         <p class="m-est" style="--c:var(--${e.s})">${esc(texto(id))}</p>${cad.length ? `<p class="s">Viene de: ${cad.map(esc).join(', que depende de ')}</p>` : ''}
-        ${p.datos?.length ? `<dl>${p.datos.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl>` : ''}
+        ${p.datos?.length ? `<dl>${p.datos.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(valor(b))}</dd>`).join('')}</dl>` : ''}
+        ${p.pasadas ? `<h4>${p.pasadas.length === 1 ? 'Última ejecución' : `Últimas ${p.pasadas.length} ejecuciones`}</h4>${tiraDe([...p.pasadas].map(x => x === 'c' ? 'caida' : 'viva'), 'ejecuciones')}` : ''}
         ${p.historia?.length ? `<h4>Última hora</h4>${tira(p)}<p class="s">Bien el ${pct(p.dia)} en 24 horas y el ${pct(p.mes)} en 30 días.</p>` : ''}
         ${S.sim === id ? '<button data-fin>Quitar la prueba</button>' : `<button data-sim="${esc(id)}">¿Y si falla?</button>`}
         ${usa.length ? `<h4>Necesita (${usa.length})</h4><ul>${usa.map(x => fila(x.a, 'Si falla: ' + x.si[0].toLowerCase() + x.si.slice(1) + so(x))).join('')}</ul>` : ''}
@@ -136,7 +140,7 @@ export async function montarMapa(raiz, datos, op = {}) {
     } else {
       const ve = vis.filter(p => !S.pl || p.planta === S.pl).sort((a, b) => PESO[E.est[a.id].s] - PESO[E.est[b.id].s]), m = ve.filter(p => PESO[E.est[p.id].s] < 2);
       if (m.length) h += `<h4>Mira esto primero</h4><ul>${m.map(p => fila(p.id, texto(p.id))).join('')}</ul>`;
-      if (!hay && !S.pl && !S.sim && datos.cambios?.length) h += `<h4>Últimos cambios</h4><ul>${datos.cambios.filter(x => P[x.id]).slice(0, 5).map(x => fila(x.id, `${new Date(x.t * 1000).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}: ${x.s === 'caida' ? 'falló. ' + x.que : 'se recuperó'}`)).join('')}</ul>`;
+      if (!hay && !S.pl && !S.sim && datos.cambios?.length) h += `<h4>Últimos cambios</h4><ul>${datos.cambios.filter(x => P[x.id]).slice(0, 5).map(x => fila(x.id, `${fecha(x.t)}: ${x.s === 'caida' ? 'falló. ' + x.que : 'se recuperó'}`)).join('')}</ul>`;
       if (hay) { const o = ve.filter(p => !m.includes(p)); h += o.length ? `<h4>${m.length ? 'El resto' : 'Resultados'} (${o.length})</h4><ul>${o.map(p => fila(p.id, [TXT[E.est[p.id].s], planta(p.id), p.cliente].filter(Boolean).join(' · '))).join('')}</ul>` : m.length ? '' : '<p>Nada coincide con esos filtros.</p>'; }
       else for (const pl of datos.plantas) { const ps = ve.filter(p => p.planta === pl.id); if (!ps.length) continue; const c = cuenta(ps);
         h += `<h4>${esc(pl.nombre)}: ${c.viva} de ${ps.length} bien</h4><div class="m-chips">${ps.map(p => `<button data-id="${esc(p.id)}" title="${esc(p.nombre)}" aria-label="${esc(p.nombre + ': ' + TXT[E.est[p.id].s])}">${ico(p.id)}</button>`).join('')}</div>`; }

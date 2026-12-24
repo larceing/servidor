@@ -12,6 +12,9 @@ De donde sale cada cosa:
   dominios                    de los hosts de Nginx Proxy Manager
   «esta usa aquella»          del nombre de host que hay en su configuracion. Solo se guarda
                               el nombre del otro contenedor: nunca una variable ni una clave.
+  flujos de n8n               de su base de datos, con una consulta de solo lectura: nombre, cuando
+                              corrio y si fallo. Nunca lo que hay dentro de un flujo o de una ejecucion.
+  tareas del servidor         de los temporizadores de systemd que ha puesto alguien (no los del sistema)
 
 Los estados: viva (se ha comprobado), abre (contesta en su puerto y nada mas), aviso, caida
 y sinvig (en marcha, pero no se sabe). Lo que no se ha podido mirar es sinvig, nunca viva."""
@@ -25,6 +28,7 @@ import re
 import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -47,12 +51,36 @@ NOMBRE_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}(?::\d{1,5})?\Z")
 # Un servicio de fuera del que solo se ve su clave (el nombre de la variable, nunca su valor)
 POR_CLAVE = {"RESEND_API_KEY": "api.resend.com", "OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com"}
 
+# Los flujos activos de n8n. Solo cuentan las ejecuciones que no son de prueba (manual) ni estan borradas:
+# las que n8n no guarda se quedan en «running» y borradas hasta su limpieza, y no estan colgadas. De esas
+# solo queda la fecha, en workflow_statistics.
+FLUJOS_SQL = """
+with e as (select "workflowId" w, status, "startedAt" t, row_number() over (partition by "workflowId" order by id desc) n
+             from execution_entity where "deletedAt" is null and mode <> 'manual' and status in ('success', 'error', 'crashed')),
+     r as (select w, max(t) filter (where status = 'success') bien, max(t) filter (where status <> 'success') mal,
+                  count(*) filter (where status <> 'success' and t > now() - interval '1 day') f1,
+                  count(*) filter (where status <> 'success' and t > now() - interval '7 days') f7,
+                  count(*) filter (where t > now() - interval '1 day') n1,
+                  string_agg(case status when 'success' then 'v' else 'c' end, '' order by n desc) filter (where n <= 60) tira
+             from e group by w),
+     s as (select "workflowId" w, max("latestEvent") filter (where name = 'production_success') bien,
+                  max("latestEvent") filter (where name = 'production_error') mal
+             from workflow_statistics group by 1)
+select coalesce(json_agg(json_build_object('id', f.id, 'nombre', f.name, 'f1', coalesce(r.f1, 0), 'f7', coalesce(r.f7, 0),
+         'n1', coalesce(r.n1, 0), 'tira', coalesce(r.tira, ''),
+         'bien', extract(epoch from greatest(r.bien, s.bien)), 'mal', extract(epoch from greatest(r.mal, s.mal))) order by f.name), '[]')
+  from workflow_entity f left join r on r.w = f.id left join s on s.w = f.id
+ where f.active and not f."isArchived"
+"""
+TEMPORIZADORES = "/etc/systemd/system"   # los del sistema estan en /usr/lib
+
 PLANTAS = [{"id": "net", "nombre": "Internet"}, {"id": "pro", "nombre": "PRO", "reparto": "apps"},
-           {"id": "dev", "nombre": "DEV", "reparto": "apps"}, {"id": "base", "nombre": "Base común"},
+           {"id": "dev", "nombre": "DEV", "reparto": "apps"}, {"id": "auto", "nombre": "Automático"}, {"id": "base", "nombre": "Base común"},
            {"id": "bd", "nombre": "Datos"}]
 TIPOS = [{"id": i, "nombre": n, "uno": u} for i, n, u in (
     ("servidor", "Servidor", "Servidor"), ("portal", "Portales", "Portal"), ("dominio", "Dominios y DNS", "Dominio"),
     ("app", "Apps", "App"), ("docker", "Dockers", "Docker"), ("bd", "Bases de datos", "Base de datos"),
+    ("tarea", "Flujos y tareas", "Tarea"),
     ("copia", "Copias", "Copia"), ("fuera", "Servicios de fuera", "Servicio de fuera"))]
 
 
@@ -87,6 +115,7 @@ def contenedores(run, de_imagen: dict) -> list[dict]:
                        "puertos": puertos, "estado": estado.get("Status") or "", "reinicios": x.get("RestartCount") or 0,
                        "salud": (estado.get("Health") or {}).get("Status") or "", "desde": estado.get("StartedAt") or "",
                        "tope": round((host.get("Memory") or 0) / 1048576), "habla_con": hosts_de([v for v in conf.get("Env") or [] if v not in de_imagen.get(x.get("Image"), ())]),
+                       "n8n": n8n_de(conf.get("Env") or []),
                        "carpetas": [m["Source"] for m in x.get("Mounts") or [] if m.get("Type") in ("volume", "bind") and m.get("Source")]})
     return salida
 
@@ -102,6 +131,38 @@ def hosts_de(variables: list) -> list[str]:
         if VARIABLE_HOST.search(k) and NOMBRE_HOST.match(valor):
             vistos.add(valor.split(":")[0])
     return sorted(vistos)
+
+
+def n8n_de(variables: list) -> dict:
+    """Donde guarda sus datos un n8n con Postgres: host, usuario, base y esquema. Nunca la contraseña."""
+    v = dict(x.split("=", 1) for x in variables if x.startswith("DB_POSTGRESDB_") and "=" in x)
+    d = {"host": v.get("DB_POSTGRESDB_HOST", ""), "usuario": v.get("DB_POSTGRESDB_USER") or "postgres",
+         "base": v.get("DB_POSTGRESDB_DATABASE") or "n8n", "esquema": v.get("DB_POSTGRESDB_SCHEMA") or "public"}
+    return d if NOMBRE_HOST.match(d["host"]) and all(re.fullmatch(r"[A-Za-z0-9_]{1,63}", d[k]) for k in ("usuario", "base", "esquema")) else {}
+
+
+def flujos_n8n(run, base: str, donde: dict) -> list[dict]:
+    """Los flujos activos y como les ha ido. Se pregunta desde dentro del contenedor de su base, sin contraseña."""
+    opciones = f"-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path={donde['esquema']}"
+    return json.loads(run(["docker", "exec", "-e", f"PGOPTIONS={opciones}", base, "psql", "-X", "-U", donde["usuario"],
+                           "-d", donde["base"], "-At", "-v", "ON_ERROR_STOP=1", "-c", FLUJOS_SQL], timeout=20))
+
+
+def temporizadores(run, carpeta: str) -> list[dict]:
+    """Los de systemd que ha puesto alguien en este servidor, y como acabo su ultima vez."""
+    def ver(unidad: str, *props: str) -> dict:
+        salida = run(["systemctl", "show", unidad, "--timestamp=unix", *(f"--property={p}" for p in props)], timeout=20)
+        return dict(x.split("=", 1) for x in salida.splitlines() if "=" in x)
+    lista = []
+    for f in sorted(Path(carpeta).glob("*.timer")):
+        if f.is_symlink() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*\.timer", f.name):
+            continue
+        t = ver(f.name, "ActiveState", "Unit", "LastTriggerUSec")
+        s = ver(t.get("Unit") or f.name[:-6] + ".service", "Result", "Description")
+        ultima = re.fullmatch(r"@(\d+)", t.get("LastTriggerUSec", ""))
+        lista.append({"nombre": f.name[:-6], "activo": t.get("ActiveState") == "active", "bien": s.get("Result") == "success",
+                      "desc": s.get("Description") or "", "ultima": int(ultima[1]) if ultima else 0})
+    return lista
 
 
 def quien_es(nombre: str, conts: list, redes=None) -> list[dict]:
@@ -303,6 +364,27 @@ def juzgar_web(w: dict) -> tuple:
     return "viva", ""
 
 
+def juzgar_flujo(f: dict) -> tuple:
+    """Manda la ultima vez que corrio. Que lleve tiempo sin correr no es un fallo: puede esperar una llamada."""
+    bien, mal = f["bien"] or 0, f["mal"] or 0
+    if not bien and not mal:
+        return "sinvig", "Está activo, pero no consta que haya corrido nunca"
+    if mal > bien:
+        return "caida", "Falló la última vez que corrió"
+    veces = lambda n: "1 vez" if n == 1 else f"{n} veces"   # noqa: E731
+    if f["f1"]:
+        return "aviso", f"La última vez fue bien, pero en 24 horas ha fallado {veces(f['f1'])}"
+    return "viva", f"La última vez fue bien. En 7 días ha fallado {veces(f['f7'])}" if f["f7"] else "La última vez fue bien"
+
+
+def juzgar_temporizador(t: dict) -> tuple:
+    if not t["activo"]:
+        return "aviso", "Está apagado"
+    if not t["ultima"]:
+        return "sinvig", "Está activo, pero no consta que haya corrido"
+    return ("viva", "La última vez fue bien") if t["bien"] else ("caida", "Falló la última vez que corrió")
+
+
 def juzgar_destino(host: str, conts: list, redes) -> tuple:
     """A donde manda Nginx Proxy Manager un dominio (o la entrada una ruta)."""
     duenos = quien_es(host, conts, redes)
@@ -371,6 +453,7 @@ class Mapa:
         self.abrian: set = set()   # contenedores (y servicios de fuera) que han contestado alguna vez
         self.de_imagen: dict = {}
         self.dentro, self.dentro_t = {}, 0.0   # {contenedor: sus bases internas}
+        self.flujos: dict = {}     # {contenedor de n8n: sus flujos, los ultimos que se pudieron leer}
 
     def leer_dominios(self) -> None:
         if time.time() - self.hosts_t < CADA_DOMINIOS and self.hosts_t:
@@ -412,6 +495,21 @@ class Mapa:
         """El host donde se guardan fuera las copias cifradas, si lo hay."""
         h = self.s._destino().get("S3_DIRECCION", "").removeprefix("https://").split("/")[0].lower()
         return h if self.s.DOMINIO.match(h) else ""
+
+    def leer_flujos(self, conts: list) -> list:
+        """[(contenedor de n8n, sus flujos, si se acaban de leer)]. Si no se puede, los de antes sin darlos por buenos."""
+        salida, bases = [], set()
+        for x in conts:
+            base = quien_es(x["n8n"]["host"], conts, set(x["redes"])) if x["n8n"] else []
+            if len(base) != 1 or base[0]["nombre"] in bases:   # varios contenedores de un mismo n8n son uno
+                continue
+            bases.add(base[0]["nombre"])
+            try:
+                self.flujos[x["nombre"]], leido = flujos_n8n(self.s.run, base[0]["nombre"], x["n8n"]), True
+            except (self.s.Error, OSError, ValueError, subprocess.SubprocessError):   # sin el detalle: podria llevar datos
+                leido = False
+            salida.append((x, self.flujos.get(x["nombre"], []), leido))
+        return salida
 
     def _dns(self, dom: str) -> tuple:
         try:
@@ -586,6 +684,34 @@ class Mapa:
                   datos=[["Direcciones", ", ".join(h if h != self.almacen() else zona for h in hs)]])   # la del almacen lleva el id de la cuenta
             for n in {n for h in hs for n in fuera[h]}:
                 lazo(de_cont[n], f"f:{zona}", "Pierde lo que hace con ese servicio")
+
+        # lo que corre solo: los flujos activos de n8n...
+        for x, flujos, leido in self.leer_flujos(conts):
+            motor = de_cont[x["nombre"]]
+            suya = next(p for p in piezas if p["id"] == motor)
+            suya["datos"].append(["Flujos activos", str(len(flujos)) if leido else "No los puedo leer"])
+            grupo = [f["nombre"].partition(" · ")[0] for f in flujos if " · " in f["nombre"]]
+            for f in flujos:
+                g, _, resto = f["nombre"].partition(" · ")
+                junto = bool(resto) and grupo.count(g) > 1
+                ident = f"n:{x['nombre']}:{f['id']}"
+                pieza(ident, "auto", f"n8n: {g}" if junto else "n8n", f["nombre"], ["tarea"],
+                      juzgar_flujo(f) if leido else ("sinvig", "No puedo leer las ejecuciones de n8n"),
+                      corto=resto if junto else f["nombre"], simbolo="flujo", desc="Un flujo de n8n que está activo.", pasadas=f["tira"], datos=[
+                          ["Última vez bien", {"t": int(f["bien"])} if f["bien"] else "Ninguna"], ["Último fallo", {"t": int(f["mal"])} if f["mal"] else "Ninguno"],
+                          ["Fallos en 7 días", str(f["f7"])],
+                          ["Guardadas en 24 horas", str(f["n1"])]])
+                lazo(ident, motor, "No corre", corta=True, base=True)
+
+        # ...y las tareas del propio servidor
+        try:
+            tareas = temporizadores(s.run, TEMPORIZADORES)
+        except (s.Error, OSError, subprocess.SubprocessError):
+            tareas = []
+        for t in tareas:
+            pieza(f"t:{t['nombre']}", "auto", "Del servidor", t["nombre"], ["tarea"], juzgar_temporizador(t), simbolo="pulso",
+                  desc=t["desc"] or "Una tarea programada del servidor.", datos=[["Última vez", {"t": t["ultima"]} if t["ultima"] else "Ninguna"]])
+            lazo(f"t:{t['nombre']}", "srv", "No corre", corta=True, base=True)
 
         # las portadas de cada cliente dentro de un entorno
         for (ida, d, e), w in zip(portales, ve):

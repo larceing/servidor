@@ -17,7 +17,7 @@
 .m-zoom{position:absolute;right:12px;bottom:12px;display:grid;gap:6px;z-index:2}
 .m-zoom button{padding:0;width:44px;font-size:20px}
 .m-nom{position:absolute;inset:0;pointer-events:none}
-.m-nom span{position:absolute;left:0;top:0;max-width:78px;text-align:center;font-size:13px;line-height:1.15;font-weight:600;text-shadow:0 0 3px var(--escena),0 0 3px var(--escena),0 0 6px var(--escena)}
+.m-nom span{position:absolute;left:0;top:0;max-width:78px;text-align:center;font-size:13px;line-height:1.15;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-weight:600;text-shadow:0 0 3px var(--escena),0 0 3px var(--escena),0 0 6px var(--escena)}
 .m-nom .z{max-width:none;color:var(--suave);font-weight:500}.m-nom .pl{max-width:none;font-size:20px;font-weight:700}
 .m-nom .caida,.m-nom .aviso{color:var(--tarjeta);text-shadow:none;padding:2px 7px;border-radius:6px;background:var(--caida);max-width:130px}.m-nom .aviso{background:var(--aviso)}
 .m-aviso{position:absolute;inset:0;display:grid;place-items:center;color:var(--suave);padding:20px;text-align:center}
