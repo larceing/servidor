@@ -168,7 +168,11 @@ class Montar(Base):
         d.mkdir()
         (d / "sube.timer").write_text("")
         (d / "sistema.timer").symlink_to(d / "sube.timer")
-        run = lambda cmd, **_: "ActiveState=active\nUnit=sube.service\nLastTriggerUSec=@1800000000\n" if cmd[2] == "sube.timer" else "Result=exit-code\nDescription=Sube cosas\n"   # noqa: E731
+
+        def run(cmd, **_):
+            if cmd[1] == "list-timers":   # como lo da systemd 255
+                return json.dumps([{"next": None, "last": 1_800_000_000_304_574, "unit": "sube.timer", "activates": "sube.service"}])
+            return "ActiveState=active\nUnit=sube.service\n" if cmd[2] == "sube.timer" else "Result=exit-code\nDescription=Sube cosas\n"
         t = M.temporizadores(run, str(d))
         self.assertEqual(t, [{"nombre": "sube", "activo": True, "bien": False, "desc": "Sube cosas", "ultima": 1_800_000_000}])
         self.assertEqual(M.juzgar_temporizador(t[0])[0], "caida")

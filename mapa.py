@@ -151,17 +151,19 @@ def flujos_n8n(run, base: str, donde: dict) -> list[dict]:
 def temporizadores(run, carpeta: str) -> list[dict]:
     """Los de systemd que ha puesto alguien en este servidor, y como acabo su ultima vez."""
     def ver(unidad: str, *props: str) -> dict:
-        salida = run(["systemctl", "show", unidad, "--timestamp=unix", *(f"--property={p}" for p in props)], timeout=20)
+        salida = run(["systemctl", "show", unidad, *(f"--property={p}" for p in props)], timeout=20)
         return dict(x.split("=", 1) for x in salida.splitlines() if "=" in x)
-    lista = []
+    lista, ultimas = [], None
     for f in sorted(Path(carpeta).glob("*.timer")):
         if f.is_symlink() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*\.timer", f.name):
             continue
-        t = ver(f.name, "ActiveState", "Unit", "LastTriggerUSec")
+        if ultimas is None:   # en microsegundos; `show` da esa fecha en texto, tambien con --timestamp=unix
+            todos = json.loads(run(["systemctl", "list-timers", "--all", "--output=json", "--no-pager"], timeout=20) or "[]")
+            ultimas = {x.get("unit"): int(x.get("last") or 0) // 1_000_000 for x in todos}
+        t = ver(f.name, "ActiveState", "Unit")
         s = ver(t.get("Unit") or f.name[:-6] + ".service", "Result", "Description")
-        ultima = re.fullmatch(r"@(\d+)", t.get("LastTriggerUSec", ""))
         lista.append({"nombre": f.name[:-6], "activo": t.get("ActiveState") == "active", "bien": s.get("Result") == "success",
-                      "desc": s.get("Description") or "", "ultima": int(ultima[1]) if ultima else 0})
+                      "desc": s.get("Description") or "", "ultima": ultimas.get(f.name, 0)})
     return lista
 
 
@@ -706,7 +708,7 @@ class Mapa:
         # ...y las tareas del propio servidor
         try:
             tareas = temporizadores(s.run, TEMPORIZADORES)
-        except (s.Error, OSError, subprocess.SubprocessError):
+        except (s.Error, OSError, ValueError, subprocess.SubprocessError):
             tareas = []
         for t in tareas:
             pieza(f"t:{t['nombre']}", "auto", "Del servidor", t["nombre"], ["tarea"], juzgar_temporizador(t), simbolo="pulso",
