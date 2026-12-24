@@ -88,10 +88,11 @@ TIPOS = [{"id": i, "nombre": n, "uno": u} for i, n, u in (
 
 # ── mirar ────────────────────────────────────────────────────────────────────
 
-def contenedores(run, de_imagen: dict) -> list[dict]:
+def contenedores(run, de_imagen: dict, apagadas=()) -> list[dict]:
     """Lo que hace falta de cada contenedor. Las variables se usan aqui para ver con quien
     habla y no salen de esta funcion. de_imagen: {imagen: sus variables} (se rellena y se guarda en
-    memoria), para no contar lo que ya trae la imagen y no ha puesto nadie."""
+    memoria), para no contar lo que ya trae la imagen y no ha puesto nadie. apagadas: nombres que se
+    quieren ver aunque esten parados y no tengan que arrancar solos."""
     ids = run(["docker", "ps", "-aq", "--no-trunc"], timeout=30).split()
     if not ids:
         return []
@@ -106,7 +107,7 @@ def contenedores(run, de_imagen: dict) -> list[dict]:
         conf, estado, host = x.get("Config") or {}, x.get("State") or {}, x.get("HostConfig") or {}
         nombre = x["Name"].lstrip("/")
         politica = (host.get("RestartPolicy") or {}).get("Name") or "no"
-        if estado.get("Status") in ("exited", "created", "dead") and politica in ("no", "on-failure"):
+        if estado.get("Status") in ("exited", "created", "dead") and politica in ("no", "on-failure") and nombre not in apagadas:
             continue   # una tarea que ya termino
         redes, ip = {}, ""
         for red, r in ((x.get("NetworkSettings") or {}).get("Networks") or {}).items():
@@ -524,9 +525,10 @@ class Mapa:
 
     def montar(self) -> dict:
         s, c = self.s, self.s.cfg()
-        reg, conts = s.registro(), contenedores(s.run, self.de_imagen)
+        a_proposito = set(c.get("MAPA_APAGADAS", "").replace(",", " ").split())
+        reg, conts = s.registro(), contenedores(s.run, self.de_imagen, a_proposito)
         self.leer_dominios()
-        apagadas = {x["nombre"] for x in conts if x["estado"] not in ("running", "restarting")} & set(c.get("MAPA_APAGADAS", "").replace(",", " ").split())
+        apagadas = {x["nombre"] for x in conts if x["estado"] not in ("running", "restarting")} & a_proposito
         proxy_en = next((set(x["redes"]) for x in conts if "nginx-proxy-manager" in x["imagen"]), None)
         a_apagada = {h["dom"] for h in self.hosts if (q := quien_es(h["host"], conts, proxy_en)) and all(x["nombre"] in apagadas for x in q)}
         vivos = {x["nombre"] for x in conts}
