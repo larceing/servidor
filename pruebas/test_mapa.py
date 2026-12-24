@@ -64,9 +64,10 @@ class Montar(Base):
         antes = env.read_text()
         with mock.patch.object(sys.modules[__name__], "HOSTS", [*HOSTS, vieja]):
             self.assertEqual(self.montar(web={"error": "502"})[1]["d:vieja.ejemplo.com"]["s"], "caida")
-            env.write_text(antes + "\nMAPA_APAGADAS=viejo-1, correo-1\n")
+            env.write_text(antes + "\nMAPA_APAGADAS=viejo-1, correo-1, tarea-hecha\n")
             p = self.montar(web={"error": "502"})[1]
         self.assertEqual([p[k]["s"] for k in ("c:viejo-1", "d:vieja.ejemplo.com", "d:dev.ejemplo.com")], ["apagada", "apagada", "caida"])
+        self.assertEqual(p["c:tarea-hecha"]["s"], "apagada")   # aunque no tenga que arrancar sola (reinicio «no»)
         self.assertEqual(p["c:correo-1"]["s"], "viva")    # está en la lista, pero en marcha: se vigila
 
     def test_los_ficheros_no_los_lee_cualquiera(self):
