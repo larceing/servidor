@@ -4,7 +4,7 @@
 //   datos.tipos      [{id, nombre}]  los filtros de arriba; una pieza puede ser de varios
 //   datos.piezas     [{id, sitio, nombre, corto, planta, zona, cliente, tipos, icono|simbolo, desc,
 //                      s, que, datos: [[nombre, valor]], version, mem, tope}]
-//                    s = viva | aviso | caida | abre (contesta, pero nadie comprueba que vaya bien) | sinvig (no se sabe)
+//                    s = viva | aviso | caida | abre (contesta, pero nadie comprueba que vaya bien) | sinvig (no se sabe) | apagada (a propósito)
 //                    un valor de `datos` puede ser {t: segundos}: una fecha, que sale en la hora de quien mira
 //                    pasadas = sus últimas ejecuciones, una letra por cada una (v bien, c fallo), si es un flujo
 //   datos.conexiones [{de, a, si, corta, base, ficha}]  `de` usa `a`; `si` = qué pasa si falla;
@@ -13,7 +13,7 @@
 //                    corta = sin eso no va; base = solo se dibuja si viene al caso; ficha = declarada, sin ver
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-const TXT = { viva: 'Bien', aviso: 'Aviso', caida: 'Fallo', abre: 'Solo contesta', sinvig: 'Sin vigilar' }, PESO = { caida: 0, aviso: 1, sinvig: 2, abre: 3, viva: 4 };
+const TXT = { viva: 'Bien', aviso: 'Aviso', caida: 'Fallo', abre: 'Solo contesta', sinvig: 'Sin vigilar', apagada: 'Apagada' }, PESO = { caida: 0, aviso: 1, sinvig: 2, abre: 3, viva: 4, apagada: 5 };
 const fecha = t => new Date(t * 1000).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), valor = v => v?.t ? fecha(v.t) : v;
 const llano = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -23,7 +23,7 @@ export function calcular(datos, simulado) {
   for (const p of datos.piezas) { est[p.id] = { s: p.s || 'viva', que: p.que }; if (p.s === 'caida') cola.push(p.id); }
   if (simulado) { est[simulado] = { s: 'caida', que: 'Simulacro: no responde' }; cola.push(simulado); }
   const causas = [...cola];
-  while (cola.length) { const c = cola.shift(); for (const x of datos.conexiones) if (x.a === c && est[x.de] && est[x.de].s !== 'caida' && !est[x.de].por) {
+  while (cola.length) { const c = cola.shift(); for (const x of datos.conexiones) if (x.a === c && est[x.de] && est[x.de].s !== 'caida' && est[x.de].s !== 'apagada' && !est[x.de].por) {
     est[x.de] = { s: 'aviso', que: x.si, por: c }; if (x.corta) cola.push(x.de); } }
   return { est, causas };
 }
@@ -82,13 +82,13 @@ export async function montarMapa(raiz, datos, op = {}) {
     <div class="m-tabla" hidden></div>
     <div class="m-panel" aria-label="Detalle" tabindex="-1"></div>
     <div class="m-sim" role="group" aria-label="Simulacro" hidden><span></span><button data-fin>Quitar la prueba</button></div>
-    <dialog class="m-ayuda" aria-labelledby="m-ayuda-t"><h2 id="m-ayuda-t">Cómo se usa el mapa</h2><dl>${[['Bien', 'Se ha comprobado que funciona.'], ['Solo contesta', 'Abre su puerto, pero nada comprueba que vaya bien por dentro.'], ['Aviso', 'Funciona, pero conviene mirarlo.'], ['Fallo', 'No funciona, o abre otra cosa.'], ['Sin vigilar', 'No se sabe cómo está. No quiere decir que vaya bien.'], ['¿Y si falla?', 'Elige una pieza y mira a quién afectaría. Es una prueba: no para nada en el servidor.'], ['Tabla', 'Para ordenar y comparar todas las piezas.'], ['Latidos', 'La última hora, minuto a minuto.'], ['Flujos y tareas', 'Los flujos activos de n8n y las tareas del servidor. Cuenta cómo acabó su última ejecución, no lo que hacen por dentro.'], ['Quién lo ve', 'Solo IT. El permiso se vuelve a comprobar cada 15 minutos.']].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl><form method="dialog"><button class="cerrar">Cerrar</button></form></dialog>`;
+    <dialog class="m-ayuda" aria-labelledby="m-ayuda-t"><h2 id="m-ayuda-t">Cómo se usa el mapa</h2><dl>${[['Bien', 'Se ha comprobado que funciona.'], ['Solo contesta', 'Abre su puerto, pero nada comprueba que vaya bien por dentro.'], ['Aviso', 'Funciona, pero conviene mirarlo.'], ['Fallo', 'No funciona, o abre otra cosa.'], ['Sin vigilar', 'No se sabe cómo está. No quiere decir que vaya bien.'], ['Apagada', 'Está parada a propósito. No es un fallo y no se visita.'], ['¿Y si falla?', 'Elige una pieza y mira a quién afectaría. Es una prueba: no para nada en el servidor.'], ['Tabla', 'Para ordenar y comparar todas las piezas.'], ['Latidos', 'La última hora, minuto a minuto.'], ['Flujos y tareas', 'Los flujos activos de n8n y las tareas del servidor. Cuenta cómo acabó su última ejecución, no lo que hacen por dentro.'], ['Quién lo ve', 'Solo IT. El permiso se vuelve a comprobar cada 15 minutos.']].map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl><form method="dialog"><button class="cerrar">Cerrar</button></form></dialog>`;
   const q = s => raiz.querySelector(s), nom = id => P[id].nombre, planta = id => datos.plantas.find(x => x.id === P[id].planta).nombre;
   const ico = id => `<span class="m-ico ${E.est[id].s}" style="--c:var(--${E.est[id].s})">${P[id].icono ? `<img src="${esc(P[id].icono)}" alt="">` : esc(P[id].nombre[0])}</span>`;
   const fila = (id, sub) => `<li><button class="f" data-id="${esc(id)}">${ico(id)}<span>${esc(nom(id))}<small>${esc(sub)}</small></span></button></li>`;
   const texto = id => E.est[id].que || { viva: 'Responde bien', abre: 'Contesta, pero nada comprueba que vaya bien', sinvig: 'En marcha, pero nada comprueba que vaya bien' }[E.est[id].s] || TXT[E.est[id].s];
   const pasa = (p, sinTipo) => (sinTipo || !S.tipo || p.tipos.includes(S.tipo)) && (!S.cliente || p.cliente === S.cliente) && (!S.estado || E.est[p.id].s === S.estado) && (!S.q || llano([p.nombre, p.desc, p.cliente, p.zona, ...(p.datos || []).flat().map(valor)].join(' ')).includes(llano(S.q)));
-  const cuenta = l => { const c = { caida: 0, aviso: 0, sinvig: 0, abre: 0, viva: 0 }; l.forEach(p => c[E.est[p.id].s]++); return c; };
+  const cuenta = l => { const c = { caida: 0, aviso: 0, sinvig: 0, abre: 0, viva: 0, apagada: 0 }; l.forEach(p => c[E.est[p.id].s]++); return c; };
   const n = (k, u, v) => k + ' ' + (k === 1 ? u : v);
 
   function pintar() {
@@ -96,12 +96,12 @@ export async function montarMapa(raiz, datos, op = {}) {
     const hay = S.tipo || S.cliente || S.estado || S.q, vis = datos.piezas.filter(p => pasa(p)); S.vis = hay ? new Set(vis.map(p => p.id)) : null;
     const t = cuenta(datos.piezas), af = Object.values(E.est).filter(e => e.por).length;
     q('.m-cab h2').textContent = S.sim ? 'Simulacro: ' + nom(S.sim) + ' no responde' : t.caida || t.aviso ? [t.caida && n(t.caida, 'fallo', 'fallos'), t.aviso && n(t.aviso, 'aviso', 'avisos')].filter(Boolean).join(' y ') : 'Todo correcto';
-    q('.m-cab p').textContent = S.sim ? (af ? `Afectaría a ${n(af, 'pieza', 'piezas')}. En tu servidor no ha pasado nada.` : 'No afectaría a ninguna otra pieza.') : `De ${datos.piezas.length} piezas, ${t.viva} van bien${t.abre ? `, ${t.abre} solo contestan` : ''} y ${t.sinvig} están sin vigilar.`;
+    q('.m-cab p').textContent = S.sim ? (af ? `Afectaría a ${n(af, 'pieza', 'piezas')}. En tu servidor no ha pasado nada.` : 'No afectaría a ninguna otra pieza.') : `De ${datos.piezas.length} piezas, ${t.viva} van bien${t.abre ? `, ${t.abre} solo contestan` : ''}${t.apagada ? `, ${n(t.apagada, 'está apagada', 'están apagadas')} a propósito` : ''} y ${t.sinvig} están sin vigilar.`;
     const b = q('.m-bola'); b.style.setProperty('--c', `var(--${t.caida ? 'caida' : t.aviso ? 'aviso' : 'viva'})`); b.classList.toggle('quieta', !!t.caida);
     q('.m-sim').hidden = !S.sim; q('.m-sim span').textContent = S.sim ? `Prueba en marcha: ${nom(S.sim)} no responde. Es de mentira.` : '';   // siempre a la vista, aunque se haya bajado por la página
     q('[data-limpiar]').hidden = !hay;
     q('.m-tipos').innerHTML = datos.tipos.map(x => { const l = datos.piezas.filter(p => p.tipos.includes(x.id) && pasa(p, true)), c = cuenta(l);
-      return `<button data-tipo="${esc(x.id)}" aria-pressed="${S.tipo === x.id}"><b>${l.length}</b> ${esc(x.nombre)}<span class="m-barra">${Object.entries(c).filter(([, v]) => v).map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</span><small>${[c.caida && n(c.caida, 'fallo', 'fallos'), c.aviso && n(c.aviso, 'aviso', 'avisos'), c.abre && n(c.abre, 'solo contesta', 'solo contestan'), c.sinvig && c.sinvig + ' sin vigilar'].filter(Boolean).join(', ') || (l.length ? 'todo bien' : 'ninguno')}</small></button>`; }).join('');
+      return `<button data-tipo="${esc(x.id)}" aria-pressed="${S.tipo === x.id}"><b>${l.length}</b> ${esc(x.nombre)}<span class="m-barra">${Object.entries(c).filter(([, v]) => v).map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</span><small>${[c.caida && n(c.caida, 'fallo', 'fallos'), c.aviso && n(c.aviso, 'aviso', 'avisos'), c.abre && n(c.abre, 'solo contesta', 'solo contestan'), c.sinvig && c.sinvig + ' sin vigilar', c.apagada && n(c.apagada, 'apagada', 'apagadas')].filter(Boolean).join(', ') || (l.length ? 'todo bien' : 'ninguno')}</small></button>`; }).join('');
     raiz.querySelectorAll('[data-pl]').forEach(x => x.setAttribute('aria-pressed', x.dataset.pl === (S.pl || '')));
     raiz.querySelectorAll('[data-vista]').forEach(x => x.setAttribute('aria-pressed', x.dataset.vista === S.vista));
     q('.m-esc').hidden = !!S.vista; q('.m-tabla').hidden = !S.vista;
@@ -244,7 +244,7 @@ async function montarEscena(caja, datos, ver, elegir, op) {
       for (const b of l.bolas) { b.visible = l.vivo && !quieto.matches; b.material.color.copy(mal ? C.caida : C.zona); } }
     if (plAntes !== S.pl) { const primera = plAntes === undefined; plAntes = S.pl; zoom = 1; meta = { dir: (S.pl ? new T.Vector3(0, 1.3, 1) : new T.Vector3(.1, .78, 1)).normalize() }; encuadrar(primera); }
     caraByte(); sucio = true; }
-  function colores() { for (const k of ['viva', 'aviso', 'caida', 'abre', 'sinvig', 'escena', 'losa', 'zona', 'linea', 'ficha']) C[k] = css(k); mundo.background = C.escena; aplicar(); }
+  function colores() { for (const k of ['viva', 'aviso', 'caida', 'abre', 'sinvig', 'apagada', 'escena', 'losa', 'zona', 'linea', 'ficha']) C[k] = css(k); mundo.background = C.escena; aplicar(); }
   function nombres() { const puestos = [], { S } = ver();
     const poner = (el, p, op, si, arr) => { v.copy(p).project(cam); const an = el.offsetWidth, al = el.offsetHeight, x = (v.x + 1) / 2 * W - (arr ? 0 : an / 2), y = (1 - v.y) / 2 * H - (arr ? al : 0), r = [x - 3, y, x + an + 3, y + al];
       const ok = si && x > 2 && x + an < W - 2 && y > 0 && y + al < H && !puestos.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]); el.style.visibility = ok ? 'visible' : 'hidden'; if (ok) { puestos.push(r); el.style.transform = `translate(${x}px,${y}px)`; el.style.opacity = op; } };
@@ -253,7 +253,7 @@ async function montarEscena(caja, datos, ver, elegir, op) {
   function mover(t, dt) { const { S } = ver();
     if (meta) { const k = 1 - Math.exp(-dt * 6); cam.position.lerp(meta.pos, k); ctl.target.lerp(meta.foco, k); if (cam.position.distanceTo(meta.pos) < .03) meta = null; }
     ctl.update(dt);
-    for (const f of F) { const late = f.s !== 'sinvig' && f.s !== 'caida' && !quieto.matches, k = (t / 3.4 + f.f) % 1; f.golpe = Math.max(0, f.golpe - dt * 1.6);
+    for (const f of F) { const late = f.s !== 'sinvig' && f.s !== 'apagada' && f.s !== 'caida' && !quieto.matches, k = (t / 3.4 + f.f) % 1; f.golpe = Math.max(0, f.golpe - dt * 1.6);
       f.onda.visible = late && f.op > .3 || f.s === 'caida'; f.onda.scale.setScalar(f.s === 'caida' ? 1.22 : 1 + k * .42 + f.golpe * .2); f.onda.material.opacity = f.op * (f.s === 'caida' ? 1 : (1 - k) ** 1.5 * .85);
       f.alza.position.y = late ? .1 * Math.exp(-k * 9) * Math.sin(Math.min(1, k * 12) * Math.PI / 2) + Math.sin(f.golpe * Math.PI) * .22 : f.s === 'caida' ? -.06 : 0; f.alza.rotation.z = f.s === 'caida' ? -.13 : 0; f.alza.rotation.x = f.s === 'caida' ? .08 : 0; }
     for (const l of L) if (l.vivo) for (const b of l.bolas) l.cu.getPoint(1 - ((t * .45 + b.userData.d) % 1), b.position);

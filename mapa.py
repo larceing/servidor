@@ -17,7 +17,8 @@ De donde sale cada cosa:
   tareas del servidor         de los temporizadores de systemd que ha puesto alguien (no los del sistema)
 
 Los estados: viva (se ha comprobado), abre (contesta en su puerto y nada mas), aviso, caida
-y sinvig (en marcha, pero no se sabe). Lo que no se ha podido mirar es sinvig, nunca viva."""
+y sinvig (en marcha, pero no se sabe). Lo que no se ha podido mirar es sinvig, nunca viva.
+Y apagada: parada a proposito, dicho en MAPA_APAGADAS (servidor.env)."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -40,8 +41,9 @@ LATIDOS = 60               # ultimos latidos que se guardan de cada pieza (uno p
 HORAS, DIAS = 24, 30       # y los totales por hora y por dia
 CAMBIOS = 40
 CADA_BASES = 3600          # cada cuanto se buscan las bases que van dentro de las apps
-LETRA = {"viva": "v", "abre": "p", "aviso": "a", "caida": "c", "sinvig": "s"}
+LETRA = {"viva": "v", "abre": "p", "aviso": "a", "caida": "c", "sinvig": "s", "apagada": "o"}
 PEOR = {"viva": 0, "abre": 1, "sinvig": 2, "aviso": 3, "caida": 4}
+APAGADA = ("apagada", "Apagada a propósito")
 
 BASES = re.compile(r"(?:^|/)(postgres|postgis|mariadb|mysql|mongo|redis|valkey|mssql)[^/]*\Z", re.I)
 EN_URL = re.compile(r"://(?:[^@/\s]*@)?([A-Za-z0-9][A-Za-z0-9_.-]*)")
@@ -408,12 +410,12 @@ def apuntar(hist: dict, piezas: list, t: float) -> dict:
         h = antes.get(p["id"]) or {"l": "", "h": [], "d": []}
         letra = LETRA[p["s"]]
         previa = h["l"].replace("-", "")[-1:]
-        if previa and previa != letra and "c" in (previa, letra):   # solo lo que cae y lo que se recupera
+        if previa and letra != "o" and previa != letra and "c" in (previa, letra):   # solo lo que cae y lo que se recupera
             cambios.insert(0, {"t": int(t), "id": p["id"], "nombre": p["nombre"], "s": p["s"], "que": p["que"]})
         n = {"l": (h["l"] + ("-" if hueco and h["l"] else "") + letra)[-LATIDOS:]}
         for k, cual, cuantos in (("h", hora, HORAS), ("d", dia, DIAS)):
             filas = [list(f) for f in h[k] if f[0] > cual - cuantos]
-            if letra != "s":
+            if letra not in "so":   # sin vigilar o apagada a proposito: ni suma ni resta
                 if not filas or filas[-1][0] != cual:
                     filas.append([cual, 0, 0])
                 filas[-1][1] += letra != "c"
@@ -524,6 +526,9 @@ class Mapa:
         s, c = self.s, self.s.cfg()
         reg, conts = s.registro(), contenedores(s.run, self.de_imagen)
         self.leer_dominios()
+        apagadas = {x["nombre"] for x in conts if x["estado"] not in ("running", "restarting")} & set(c.get("MAPA_APAGADAS", "").replace(",", " ").split())
+        proxy_en = next((set(x["redes"]) for x in conts if "nginx-proxy-manager" in x["imagen"]), None)
+        a_apagada = {h["dom"] for h in self.hosts if (q := quien_es(h["host"], conts, proxy_en)) and all(x["nombre"] in apagadas for x in q)}
         vivos = {x["nombre"] for x in conts}
         self.abrian = {a for a in self.abrian if a in vivos or a.startswith("fuera:")}
         if time.time() - self.dentro_t > CADA_BASES or set(self.dentro) != vivos:
@@ -534,7 +539,7 @@ class Mapa:
             sin_salud = [x for x in conts if x["estado"] == "running" and not x["salud"] and x["ip"] and x["puertos"]]
             puertos = dict(zip((x["nombre"] for x in sin_salud),
                                pool.map(lambda x: any(puerto_abierto(x["ip"], p) for p in x["puertos"][:4]), sin_salud)))
-            webs = dict(zip((h["dom"] for h in self.hosts), pool.map(lambda h: (self._dns(h["dom"]), mirar_web(h["dom"])), self.hosts)))
+            webs = dict(zip((h["dom"] for h in self.hosts), pool.map(lambda h: (self._dns(h["dom"]), {} if h["dom"] in a_apagada else mirar_web(h["dom"])), self.hosts)))
             contestan = dict(zip(fuera, pool.map(lambda h: puerto_abierto(h, 443), fuera)))
             portales = [(ida, d, e) for ida, d in reg.items() if d["manifiesto"].get("principal") for e in c["_gestionados"]
                         if not s.en_su_dominio(reg, d, e) and s.dominio(c, e) and e not in d["ocultas"]]
@@ -579,7 +584,7 @@ class Mapa:
                 tipos = [*tipos, "bd"]
                 datos += [["Base de datos", " ".join(filter(None, (b["motor"], b["nombre"]))) + f", {b['mb']:.1f} MB, dentro de la app".replace(".", ",")]
                           for b in internas[:6]]
-            p = pieza(ident, planta, zona, nombre, [*tipos, "docker"], peor(suya, nota),
+            p = pieza(ident, planta, zona, nombre, [*tipos, "docker"], APAGADA if x["nombre"] in apagadas else peor(suya, nota),
                       mem=mem, tope=x["tope"], version=corta.partition(":")[2].removeprefix("sha-"), datos=datos, **mas)
             lazo(ident, "srv", "Se para con él", corta=True, base=True)
             return p
@@ -731,7 +736,8 @@ class Mapa:
             zona = zona_de(dom)
             destino = quien_es(h["host"], conts, set(npm["redes"]) if npm else None)
             nota = juzgar_destino(h["host"], conts, set(npm["redes"])) if npm else ("viva", "")
-            pieza(f"d:{dom}", "net", zona, dom, ["dominio", "portal"] if dom in suyos else ["dominio"], peor(nota, dns, juzgar_web(w)),
+            pieza(f"d:{dom}", "net", zona, dom, ["dominio", "portal"] if dom in suyos else ["dominio"],
+                  APAGADA if dom in a_apagada else peor(nota, dns, juzgar_web(w)),
                   corto=dom[:-len(zona) - 1] or "raíz", simbolo="mundo", cliente=cliente_de.get(dom, ""), desc="Una dirección de internet de este servidor.",
                   datos=[["Manda a", f"{h['host']}:{h['puerto']}"], ["DNS", dns[1] or "Apunta a este servidor"],
                          *([["Certificado", f"Le quedan {w['caduca']} días"], ["Contesta", f"{w['codigo']}, en {w['ms']} ms"]] if "codigo" in w else [])])

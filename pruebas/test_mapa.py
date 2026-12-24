@@ -2,6 +2,7 @@
 """Pruebas del mapa (mapa.py), con Docker, los dominios y la red simulados."""
 import json
 import os
+import sys
 import unittest
 from unittest import mock
 
@@ -56,6 +57,17 @@ class Montar(Base):
             m = M.Mapa(S)
             d = m.latido() if latido else m.montar()
         return d, {p["id"]: p for p in d["piezas"]}, {(x["de"], x["a"]): x for x in d["conexiones"]}
+
+    def test_lo_apagado_a_proposito_no_es_un_fallo_ni_se_visita(self):
+        vieja = {"enabled": 1, "domain_names": ["vieja.ejemplo.com"], "forward_host": "viejo-1", "forward_port": 80}
+        env = S.DIR / "servidor.env"
+        antes = env.read_text()
+        with mock.patch.object(sys.modules[__name__], "HOSTS", [*HOSTS, vieja]):
+            self.assertEqual(self.montar(web={"error": "502"})[1]["d:vieja.ejemplo.com"]["s"], "caida")
+            env.write_text(antes + "\nMAPA_APAGADAS=viejo-1, correo-1\n")
+            p = self.montar(web={"error": "502"})[1]
+        self.assertEqual([p[k]["s"] for k in ("c:viejo-1", "d:vieja.ejemplo.com", "d:dev.ejemplo.com")], ["apagada", "apagada", "caida"])
+        self.assertEqual(p["c:correo-1"]["s"], "viva")    # está en la lista, pero en marcha: se vigila
 
     def test_los_ficheros_no_los_lee_cualquiera(self):
         self.montar(latido=True)
@@ -272,6 +284,13 @@ class Historia(unittest.TestCase):
         self.assertEqual(h["piezas"]["x"]["l"], "vvcas")
         self.assertEqual(M.disponible(h["piezas"]["x"]["d"]), 75.0)      # lo que no se vigila no cuenta
         self.assertEqual([c["s"] for c in h["cambios"]], ["aviso", "caida"])
+
+    def test_apagar_no_es_recuperarse_ni_cuenta(self):
+        h, t = {}, 1_800_000_000
+        for i, s in enumerate(["viva", "caida", "apagada", "apagada"]):
+            h = M.apuntar(h, [{**self.P, "s": s}], t + i * 60)
+        self.assertEqual((h["piezas"]["x"]["l"], M.disponible(h["piezas"]["x"]["d"])), ("vcoo", 50.0))
+        self.assertEqual([c["s"] for c in h["cambios"]], ["caida"])
 
     def test_no_crece_sin_fin_y_marca_los_huecos(self):
         h, t = {}, 1_800_000_000

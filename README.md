@@ -308,6 +308,9 @@ portada de DEV y en la de PRO (`MAPA_EN` en `panel/panel/app.py`), **solo a IT**
   24 horas y luego fue bien. Un flujo puede acabar bien y no haber hecho su trabajo: eso no se ve aquí.
   Se lee con una consulta de solo lectura en su base (`docker exec ... psql`), y nunca lo que hay dentro de un flujo
   ni de una ejecución. Las tareas de cron no salen, salvo la copia general.
+- **Apagado a propósito:** `MAPA_APAGADAS=nombre-1,nombre-2` en `servidor.env`, con los nombres de los contenedores
+  (sin reiniciar nada). Mientras estén parados salen «Apagada», ellos y sus dominios, que dejan de visitarse; no cuentan
+  como fallo ni en los porcentajes. Si vuelven a arrancar, se vigilan como siempre.
 - `MAPA=no` en `servidor.env` (y reiniciar `servidor-agente`) lo apaga.
 - El dibujo 3D usa three.js 0.170.0 (licencia MIT), copiado en `panel/panel/mapa/three/`: no se pide nada a otras webs.
 
@@ -317,7 +320,7 @@ La escribe `instalar`. `DOMINIO_DEV`, `DOMINIO_PRO`, `KEYCLOAK_ISSUER`,
 `KEYCLOAK_CLIENTE`/`KEYCLOAK_SECRETO` (cliente de la portada), `GRUPO_IT`, `RED_PROXY`,
 `ENTORNOS_GESTIONADOS`, `AJUSTES_EN` (dónde está Ajustes: PRO), `LEGADO` (la entrada de
 antes, cuyas rutas se siguen copiando hasta que cada app tenga su manifiesto),
-`PANEL_CLAVE`, `LIMITES_EN`, `MAPA`, `COPIA_GENERAL`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS`, `LOGS_PROXY`, `COPIAS_CLAVE_PUBLICA`, `COPIAS_HORA` y `COPIAS_DIAS` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
+`PANEL_CLAVE`, `LIMITES_EN`, `MAPA`, `MAPA_APAGADAS`, `COPIA_GENERAL`, `HSTS_SEGUNDOS`, `IPS_PERMITIDAS`, `LOGS_PROXY`, `COPIAS_CLAVE_PUBLICA`, `COPIAS_HORA` y `COPIAS_DIAS` (opcionales, ver arriba), `SERVIDOR_IP` (opcional: la IP para el DNS; si no, la de `DOMINIO_PRO`).
 Opcional: `KEYCLOAK_ADMIN_CLIENTE`/`KEYCLOAK_ADMIN_SECRETO`, una cuenta de servicio del realm
 `master` con el rol `admin` para que el servidor gestione Keycloak (grupos, clientes y el tema del
 login) sin el usuario admin, que puede llevar 2FA. Sin ellas usa `KC_BOOTSTRAP_ADMIN_*` del contenedor.
