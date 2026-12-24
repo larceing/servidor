@@ -34,7 +34,8 @@
 .m-tit{display:flex;gap:12px;align-items:center;margin:12px 0 8px}
 .m-est{font-weight:600;color:var(--c)}
 .mapa input,.mapa select{font:inherit;font-size:16px;color:inherit;background:var(--tarjeta);border:1px solid var(--borde);border-radius:10px;min-height:44px;padding:4px 12px}
-.m-cab [data-fin]{margin-left:auto}
+.m-sim{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:20;display:flex;gap:8px 14px;align-items:center;width:max-content;max-width:calc(100vw - 24px);padding:8px 8px 8px 16px;border-radius:14px;background:var(--texto);color:var(--tarjeta);box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.mapa .m-sim button{color:var(--texto);flex:none;font-weight:600}
 .m-tipos{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;padding:12px 18px;border-bottom:1px solid var(--borde)}
 .m-tipos button{text-align:left;padding:8px 12px;line-height:1.3}.m-tipos b{font-size:22px;margin-right:3px}.m-tipos small{display:block;font-size:13px;font-weight:400;opacity:.8}
 .m-barra{display:flex;gap:2px;height:6px;margin:6px 0 4px}.m-barra i{border-radius:3px;min-width:5px}
