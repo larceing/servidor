@@ -252,6 +252,49 @@ class Manifiesto(Base):
         self.assertEqual(m["keycloak"], {"cliente": "{ruta}-{entorno}"})
 
 
+class OtraDireccion(Base):
+    """Se entra por otra dirección y la app sigue siendo la misma."""
+
+    def registrar(self, ruta="inventario", **d):
+        man = {"ruta": ruta, "nombre": "Inventario", "grupo": "Inventario",
+               "despliegue": {"tipo": "servidor", "imagen": f"ghcr.io/yo/{ruta}"}, **d.pop("man", {})}
+        with mock.patch.object(S, "_keycloak_de"), mock.patch.object(S, "aplicar_todo"), mock.patch.object(S, "log"):
+            S._acc_registrar({"repo": f"yo/{ruta}", "manifiesto": man, **d})
+
+    def test_solo_cambia_la_direccion_y_solo_en_ese_entorno(self):
+        self.registrar()
+        antes = {e: S.ficheros_entrada(e)["apps/inventario.conf"] for e in S.ENTORNOS}
+        self.registrar(direccion_dev="/almacen/")
+        reg = S.registro()
+        self.assertEqual((S.camino(reg, reg["inventario"], "dev"), S.camino(reg, reg["inventario"], "pro")), ("/almacen", "/inventario"))
+        self.assertEqual(S.contenedor_en(reg["inventario"], "dev"), "inventario-dev")
+        self.assertEqual(S.ficheros_entrada("pro")["apps/inventario.conf"], antes["pro"])
+        dev = S.ficheros_entrada("dev")["apps/inventario.conf"]
+        self.assertIn("X-Forwarded-Prefix /almacen;", dev)
+        self.assertIn("rewrite ^/inventario/(.*)$ /almacen/$1 redirect;", dev)
+        api = dev.split("location /inventario/api/ {")[1]
+        self.assertIn("set $destino inventario-dev:8000;", api)
+        self.assertIn("X-Forwarded-Prefix /inventario;", api)
+        self.registrar()   # releer el manifiesto no la borra
+        self.assertEqual(S.registro()["inventario"]["direcciones"], {"dev": "almacen"})
+        self.registrar(direccion_dev="ninguno")
+        self.assertEqual({e: S.ficheros_entrada(e)["apps/inventario.conf"] for e in S.ENTORNOS}, antes)
+
+    def test_nunca_dos_apps_en_la_misma_direccion(self):
+        self.registrar(direccion_dev="almacen")
+        self.registrar("otra")
+        for d in ({"direccion_dev": "almacen"}, {"direccion_dev": "inventario"}, {"direccion_pro": "ajustes"},
+                  {"direccion_pro": "a b"}, {"direccion_pro": "x;y"}):
+            with self.assertRaises(S.Error, msg=d):
+                self.registrar("otra", **d)
+        with self.assertRaisesRegex(S.Error, "ya es la dirección de inventario"):
+            self.registrar("almacen")
+
+    def test_una_app_con_entrada_propia_no_puede(self):
+        with self.assertRaises(S.Error):
+            self.registrar(direccion_dev="almacen", man={"entrada": "propia", "despliegue": {"workflow": "d.yml"}})
+
+
 class Entrada(Base):
     def test_default_manda_portada_y_ajustes_al_panel(self):
         f = S.ficheros_entrada("dev")["default.conf"]

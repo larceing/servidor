@@ -240,6 +240,11 @@
         <div class="grupo-campo"><label>Más grupos que la ven</label><input type="text" name="grupos_extra" placeholder="separados por comas"></div>
       </details>
       {% endif %}
+      <details><summary>Entrar por otra dirección</summary>
+        <p class="texto" style="margin:0 0 12px">Solo cambia la dirección: los datos, las llaves y el login son los mismos, y la de antes sigue funcionando.</p>
+        <div class="grupo-campo"><label>Dirección en DEV</label><input type="text" name="direccion_dev" placeholder="vacío: la que tenga; «ninguno»: su ruta"></div>
+        <div class="grupo-campo"><label>Dirección en PRO</label><input type="text" name="direccion_pro" placeholder="vacío: la que tenga; «ninguno»: su ruta"></div>
+      </details>
       <button class="b1" type="submit">Añadir</button>
     </form>
     <form class="form" method="post" action="/ajustes/apps/principal/"><input type="hidden" name="csrf" value="{{ csrf }}">

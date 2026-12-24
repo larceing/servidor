@@ -365,13 +365,15 @@ def nombre_de(plantilla: str, ruta: str, ent: str) -> str:
 #   contenedores   {entorno: contenedor} si en un entorno se llama distinto (lo que ya habia)
 #   tambien        {entorno: nombre} otro nombre de red que toma en ese entorno: la direccion de una
 #                  instalacion anterior a la que otras apps ya llaman (solo apps que despliega el servidor)
+#   direcciones    {entorno: ruta} por donde se entra en ese entorno si no es por su ruta. Solo cambia lo que
+#                  se ve: id, contenedor, datos y cliente de Keycloak siguen siendo los de su ruta
 #   grupos_extra   mas grupos que la ven (sin /DEV/ ni /PRO/)
 #   copias         [entorno] donde se hace cada noche una copia cifrada de sus datos
 #   ocultas        [entorno] donde no sale en la portada (su direccion sigue funcionando)
 #   tema, logo     (principal) tema de Keycloak y logo de su portada en su dominio
 #   redirigir      (principal) {ruta: destino} rutas viejas de su dominio
 #   npm_antes      (principal) a donde iba su dominio antes (para volver atras)
-CONSERVAR = ("dominio", "contenedores", "tambien", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
+CONSERVAR = ("dominio", "contenedores", "tambien", "direcciones", "grupos_extra", "tema", "logo", "color", "color_cabecera", "redirigir", "npm_antes",
              "ocultas", "copias")
 
 
@@ -386,6 +388,8 @@ def _limpiar_extra(datos: dict) -> dict:
     datos["contenedores"] = {e: v for e, v in cont.items() if e in ENTORNOS and isinstance(v, str) and CONTENEDOR.match(v)}
     tam = datos.get("tambien") if isinstance(datos.get("tambien"), dict) else {}
     datos["tambien"] = {e: v for e, v in tam.items() if e in ENTORNOS and isinstance(v, str) and CONTENEDOR.match(v)}
+    dirs = datos.get("direcciones") if isinstance(datos.get("direcciones"), dict) else {}
+    datos["direcciones"] = {e: v for e, v in dirs.items() if e in ENTORNOS and isinstance(v, str) and RUTA.match(v) and v not in RESERVADAS}
     ge = datos.get("grupos_extra") if isinstance(datos.get("grupos_extra"), list) else []
     datos["grupos_extra"] = [g for g in ge if isinstance(g, str) and GRUPO.match(g)][:8]
     oc = datos.get("ocultas") if isinstance(datos.get("ocultas"), list) else []
@@ -451,13 +455,24 @@ def en_su_dominio(reg: dict, datos: dict, ent: str) -> str:
 
 
 def camino(reg: dict, datos: dict, ent: str) -> str:
-    """Su ruta: /tareas; una subapp, /spsil/tareas (o /tareas en el dominio de su principal)."""
+    """Su ruta: /tareas (o la direccion que se le haya puesto en ese entorno); una subapp,
+    /spsil/tareas (o /tareas en el dominio de su principal)."""
     m = datos["manifiesto"]
     if en_su_dominio(reg, datos, ent):
         return "" if m.get("principal") else f"/{m['ruta']}"
     if m.get("dentro"):
         return f"/{m['dentro']}/{m['ruta']}"
-    return f"/{m['ruta']}"
+    return f"/{direccion_en(datos, ent) or m['ruta']}"
+
+
+def direccion_en(datos: dict, ent: str) -> str:
+    """La direccion puesta a mano en ese entorno ('' si entra por su ruta). Solo en apps sueltas
+    cuya entrada pone el servidor."""
+    m = datos["manifiesto"]
+    if m.get("dentro") or m.get("principal") or m["entrada"] != "servidor":
+        return ""
+    v = (datos.get("direcciones") or {}).get(ent, "")
+    return "" if v == m["ruta"] else v
 
 
 def contenedor_en(datos: dict, ent: str) -> str:
@@ -626,6 +641,27 @@ location /{ruta}/ {{
 """
 
 
+def conf_ruta_vieja(m: dict, ent: str, nueva: str, contenedor: str) -> str:
+    """Su ruta de siempre cuando se entra por otra direccion: las paginas llevan a la nueva y la API
+    sigue contestando ahi, porque muchos programas no siguen una redireccion al mandar datos. Las
+    redirecciones son temporales: si se vuelve a la ruta, ningun navegador se queda con la otra."""
+    r = m["ruta"]
+    quitar = f"  rewrite ^/{r}/(.*)$ /$1 break;\n" if m["prefijo"] == "quitar" else ""
+    return f"""# la direccion de antes
+location = /{r} {{ absolute_redirect off; return 307 /{nueva}/; }}
+location /{r}/ {{
+  absolute_redirect off;
+  rewrite ^/{r}/(.*)$ /{nueva}/$1 redirect;
+}}
+location /{r}/api/ {{
+  set $destino {contenedor}:{m['puerto']};
+{quitar}  proxy_pass http://$destino;
+{CABECERAS}  proxy_set_header X-Forwarded-Prefix /{r};
+  proxy_read_timeout 300s;
+}}
+"""
+
+
 def conf_principal(datos: dict, ent: str) -> str:
     """La portada de una app principal en /<ruta>/ (el panel, solo con sus subapps).
     Si en PRO ya tiene su dominio, /<ruta>/... lleva alli."""
@@ -770,7 +806,8 @@ def ficheros_entrada(ent: str) -> dict:
                 f[f"apps/{ida}.conf"] = conf_app(m, ent, camino(reg, datos, ent).lstrip("/"), contenedor_en(datos, ent))
         else:
             if m["entrada"] == "servidor":
-                f[f"apps/{ida}.conf"] = conf_app(m, ent, contenedor=contenedor_en(datos, ent))
+                cont, nueva = contenedor_en(datos, ent), direccion_en(datos, ent)
+                f[f"apps/{ida}.conf"] = conf_app(m, ent, nueva, cont) + (conf_ruta_vieja(m, ent, nueva, cont) if nueva else "")
             if ent == "pro" and datos.get("dominio"):
                 f[f"dominio-{ida}.conf"] = conf_dominio({**m, "contenedor": contenedor_en(datos, "pro")}, datos["dominio"])
     propias_servidor = {r for r, d in reg.items() if d["manifiesto"]["entrada"] == "servidor"}
@@ -2106,6 +2143,37 @@ def _grupos_extra(valor) -> list:
     return list(dict.fromkeys(lista))[:8]
 
 
+def _direcciones(d: dict, m: dict, reg: dict, ida: str) -> dict | None:
+    """direccion_dev/direccion_pro de la peticion, sumadas a las que hubiera («ninguno» la quita).
+    None si no se pide nada. Nunca dos apps en la misma direccion."""
+    suelta = not m.get("dentro") and not m.get("principal")
+    for otra, datos in reg.items():
+        if suelta and otra != ida and m["ruta"] in datos["direcciones"].values():
+            raise Error(f"/{m['ruta']}/ ya es la dirección de {otra}")
+    pedidas = {}
+    for ent in ENTORNOS:
+        if f"direccion_{ent}" not in d:
+            continue
+        v = str(d.get(f"direccion_{ent}") or "").strip().strip("/").lower()
+        v = "" if v in ("ninguno", m["ruta"]) else v
+        if v:
+            if not RUTA.match(v) or v in RESERVADAS:
+                raise Error(f"dirección de {ent.upper()} no válida: '{v}'")
+            if not suelta or m["entrada"] != "servidor":
+                raise Error("solo una app suelta cuya entrada pone el servidor puede cambiar de dirección")
+            ocupadas = {a["ruta"] for a in apps_legado(ent)}
+            for otra, datos in reg.items():
+                if otra != ida and not datos["manifiesto"].get("dentro"):
+                    ocupadas |= {datos["manifiesto"]["ruta"], *datos["direcciones"].values()}
+            if v in ocupadas:
+                raise Error(f"/{v}/ ya es de otra app en {ent.upper()}")
+        pedidas[ent] = v
+    if not pedidas:
+        return None
+    antes = (reg.get(ida) or {}).get("direcciones") or {}
+    return {e: v for e, v in {**antes, **pedidas}.items() if v}
+
+
 def _acc_registrar(d: dict) -> None:
     repo = str(d.get("repo", "")).strip()
     if repo and not REPO.match(repo):
@@ -2151,6 +2219,9 @@ def _acc_registrar(d: dict) -> None:
     if tambien:
         antes = (reg.get(ida) or {}).get("tambien") or {}
         extra["tambien"] = {e: v for e, v in {**antes, **tambien}.items() if v}
+    dirs = _direcciones(d, m, reg, ida)
+    if dirs is not None:
+        extra["direcciones"] = dirs
     guardar_registro(m, repo, origen=str(d.get("origen", "panel"))[:20], **extra)
     log(f"{ida} dada de alta: {m['nombre']}" + (f" (dentro de /{m['dentro']}/)" if m.get("dentro") else ""))
     _keycloak_de(ida)

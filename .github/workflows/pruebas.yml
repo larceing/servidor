@@ -36,7 +36,7 @@ jobs:
           printf 'DOMINIO_DEV=dev.ejemplo.com\nDOMINIO_PRO=pro.ejemplo.com\nENTORNOS_GESTIONADOS=dev pro\nKEYCLOAK_ISSUER=https://u.ejemplo.com/auth/realms/r\n' > "$d/servidor.env"
           mkdir -p "$d/registro"
           printf '{"repo":"a/b","manifiesto":{"ruta":"tareas","prefijo":"conservar","despliegue":{"workflow":"d.yml"}}}' > "$d/registro/tareas.json"
-          printf '{"repo":"a/c","dominio":"app.ejemplo.com","manifiesto":{"ruta":"app","despliegue":{"tipo":"servidor","imagen":"ghcr.io/a/c"}}}' > "$d/registro/app.json"
+          printf '{"repo":"a/c","dominio":"app.ejemplo.com","direcciones":{"dev":"nueva"},"manifiesto":{"ruta":"app","despliegue":{"tipo":"servidor","imagen":"ghcr.io/a/c"}}}' > "$d/registro/app.json"
           SERVIDOR_DIR="$d" python servidor.py comprobar
       - name: la imagen del panel se construye
         run: docker build -q -t panel-prueba panel

@@ -153,6 +153,22 @@ anterior y después se despliega la nueva. Volver atrás: «ninguno», desplegar
 nombre a la anterior. Las llaves que ya usaban las otras apps se heredan en la app nueva
 (ver `docs/NUEVA_APP.md`), así que nadie tiene que crear otra conexión.
 
+### Cambiar la dirección de una app sin romper nada
+
+La `ruta` del manifiesto es la identidad de la app: de ella salen su contenedor, sus datos y su
+cliente de Keycloak. Si se cambia, el servidor da de alta otra app, vacía. Para que solo cambie
+la dirección que se ve, se relee la app en *Añadir* → *Entrar por otra dirección*, por separado
+en DEV y en PRO («ninguno» vuelve a su ruta; vacío deja lo que hubiera). Entonces:
+
+- Se entra por `/<nueva>/`, y Keycloak admite también esa dirección.
+- Las páginas de `/<ruta>/` llevan a la nueva, con lo que hubiera detrás.
+- `/<ruta>/api/` sigue contestando sin redirigir: muchos programas no siguen una redirección al
+  mandar datos.
+- Por dentro no cambia nada: `http://<ruta>-<entorno>:<puerto>` es la misma.
+
+`APP_URL_PUBLICA` y `APP_RUTA_BASE` toman la dirección nueva en el siguiente despliegue. Solo en
+apps sueltas con `entrada: servidor`.
+
 ### Su base de datos, en una red privada
 
 Todas las apps comparten la red del proxy. Una base que esté también ahí la puede intentar abrir cualquiera
