@@ -52,7 +52,7 @@ class Montar(Base):
                 mock.patch.object(S, "ip_servidor", return_value="1.2.3.4"), mock.patch.object(M.socket, "gethostbyname", return_value="1.2.3.4"), \
                 mock.patch.object(M, "mirar_web", return_value=web or {"codigo": 200, "ms": 5, "caduca": 60}), \
                 mock.patch.object(M, "puerto_abierto", return_value=True), mock.patch.object(M, "memoria", return_value=50), \
-                mock.patch.object(M, "maquina", return_value=MAQUINA):
+                mock.patch.object(M, "maquina", return_value=MAQUINA), mock.patch.object(M, "TEMPORIZADORES", "/no/existe"):
             m = M.Mapa(S)
             d = m.latido() if latido else m.montar()
         return d, {p["id"]: p for p in d["piezas"]}, {(x["de"], x["a"]): x for x in d["conexiones"]}
@@ -131,6 +131,54 @@ class Montar(Base):
         self.assertEqual(p["a:aaa@dev"]["version"], "")
         self.assertIn(("a:aaa@dev", "a:inventario@dev"), lz)
 
+    N8N = [cont("n8n", "n8nio/n8n:2", {"n8n": []}, ["DB_POSTGRESDB_HOST=n8n-db", "DB_POSTGRESDB_USER=u1", "DB_POSTGRESDB_PASSWORD=supersecreta"]),
+           cont("n8n-db", "postgres:16-alpine", {"n8n": []})]
+    FLUJO = {"id": "f1", "nombre": "Ada · Panel", "f1": 0, "f7": 0, "n1": 3, "tira": "vcv", "bien": 1_800_000_000.5, "mal": None}
+
+    def test_flujos_de_n8n(self):
+        otro = {**self.FLUJO, "id": "f2", "nombre": "Ada · Correos", "mal": 1_800_000_900}
+        with mock.patch.object(M, "flujos_n8n", return_value=[self.FLUJO, otro, {**self.FLUJO, "id": "f3", "nombre": "Suelto"}]) as leer:
+            d, p, lz = self.montar(CONTS + self.N8N)
+        self.assertEqual(leer.call_args.args[1:], ("n8n-db", {"host": "n8n-db", "usuario": "u1", "base": "n8n", "esquema": "public"}))
+        f = p["n:n8n:f1"]
+        self.assertEqual((f["s"], f["planta"], f["zona"], f["corto"], f["pasadas"]), ("viva", "auto", "n8n: Ada", "Panel", "vcv"))
+        self.assertIn(["Última vez bien", {"t": 1_800_000_000}], f["datos"])
+        self.assertEqual((p["n:n8n:f2"]["s"], p["n:n8n:f3"]["zona"]), ("caida", "n8n"))
+        self.assertTrue(lz["n:n8n:f1", "c:n8n"]["corta"])
+        self.assertNotIn("supersecreta", json.dumps(d))
+
+    def test_si_no_se_pueden_leer_los_flujos_no_salen_bien(self):
+        m = M.Mapa(S)
+        conts = [{"nombre": "n8n", "redes": {"r": {"n8n"}}, "n8n": {"host": "bd"}}, {"nombre": "bd", "redes": {"r": {"bd"}}, "n8n": {}}]
+        with mock.patch.object(M, "flujos_n8n", side_effect=[[self.FLUJO], S.Error("x")]):
+            self.assertTrue(m.leer_flujos(conts)[0][2])
+            _, flujos, leido = m.leer_flujos(conts)[0]
+        self.assertEqual((flujos, leido), ([self.FLUJO], False))
+
+    def test_la_consulta_es_de_solo_lectura_y_sin_shell(self):
+        run = mock.Mock(return_value="[]")
+        M.flujos_n8n(run, "bd", {"usuario": "u", "base": "b", "esquema": "public"})
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:2], ["docker", "exec"])
+        self.assertTrue(any("default_transaction_read_only=on" in x for x in cmd))
+        self.assertEqual(M.n8n_de(["DB_POSTGRESDB_HOST=bd", "DB_POSTGRESDB_SCHEMA=x -c y"]), {})
+
+    def test_temporizadores(self):
+        d = self.tmp / "systemd"
+        d.mkdir()
+        (d / "sube.timer").write_text("")
+        (d / "sistema.timer").symlink_to(d / "sube.timer")
+
+        def run(cmd, **_):
+            if cmd[1] == "list-timers":   # como lo da systemd 255
+                return json.dumps([{"next": None, "last": 1_800_000_000_304_574, "unit": "sube.timer", "activates": "sube.service"}])
+            return "ActiveState=active\nUnit=sube.service\n" if cmd[2] == "sube.timer" else "Result=exit-code\nDescription=Sube cosas\n"
+        t = M.temporizadores(run, str(d))
+        self.assertEqual(t, [{"nombre": "sube", "activo": True, "bien": False, "desc": "Sube cosas", "ultima": 1_800_000_000}])
+        self.assertEqual(M.juzgar_temporizador(t[0])[0], "caida")
+        self.assertEqual(M.juzgar_temporizador({**t[0], "bien": True})[0], "viva")
+        self.assertEqual(M.juzgar_temporizador({**t[0], "activo": False})[0], "aviso")
+
     def test_copia_general(self):
         d = self.tmp / "copias"
         for n in ("2026-01-01", "2026-01-02"):
@@ -195,6 +243,14 @@ class Juzgar(unittest.TestCase):
         self.assertEqual(j({"codigo": 502, "caduca": 60})[0], "caida")
         self.assertEqual(j({"codigo": 200, "caduca": 10})[0], "aviso")
         self.assertEqual(j({"error": "no contesta"})[0], "caida")
+
+    def test_flujo(self):
+        j = lambda **k: M.juzgar_flujo({"bien": 0, "mal": 0, "f1": 0, "f7": 0, **k})[0]   # noqa: E731
+        self.assertEqual(j(), "sinvig")
+        self.assertEqual(j(bien=5), "viva")
+        self.assertEqual(j(bien=5, mal=9, f1=1, f7=1), "caida")
+        self.assertEqual(j(bien=9, mal=5, f1=1, f7=1), "aviso")
+        self.assertEqual(j(bien=9, mal=5, f7=2), "viva")
 
     def test_maquina_junta_los_avisos(self):
         s, q = M.juzgar_maquina({**MAQUINA, "swap": 99, "reiniciar": True})

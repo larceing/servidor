@@ -274,7 +274,7 @@ arranca **la misma versión** que dice `copia.json`. Al acabar se borran la carp
 
 ## El mapa del servidor
 
-Pestaña **Mapa** de la portada: servidor, dominios, portales, apps, dockers, bases de datos y copias,
+Pestaña **Mapa** de la portada: servidor, dominios, portales, apps, dockers, bases de datos, copias y flujos de n8n,
 con lo que usa cada uno, filtros, tabla, latidos y un simulacro de averías («¿Y si falla?»). Sale en la
 portada de DEV y en la de PRO (`MAPA_EN` en `panel/panel/app.py`), **solo a IT**, y enseña los dos entornos.
 
@@ -302,6 +302,12 @@ portada de DEV y en la de PRO (`MAPA_EN` en `panel/panel/app.py`), **solo a IT**
   contenido) y los servicios de fuera que salen en la configuración. Un servicio que solo esté en el código no sale.
 - La copia general del servidor, si la hay: `COPIA_GENERAL` (por defecto `/opt/copias/datos`), con una carpeta
   `AAAA-MM-DD` por noche y `ULTIMA_COPIA_OK`, que su script reescribe solo cuando no ha fallado nada.
+- **Lo que corre solo** (planta «Automático»): los flujos activos de cada n8n que use Postgres y los temporizadores
+  de systemd de `/etc/systemd/system`. De cada flujo se ve cuándo corrió, sus fallos de 7 días y sus últimas 60
+  ejecuciones; no se cuentan las de prueba. «Fallo» es que falló la última vez; «Aviso», que falló en las últimas
+  24 horas y luego fue bien. Un flujo puede acabar bien y no haber hecho su trabajo: eso no se ve aquí.
+  Se lee con una consulta de solo lectura en su base (`docker exec ... psql`), y nunca lo que hay dentro de un flujo
+  ni de una ejecución. Las tareas de cron no salen, salvo la copia general.
 - `MAPA=no` en `servidor.env` (y reiniciar `servidor-agente`) lo apaga.
 - El dibujo 3D usa three.js 0.170.0 (licencia MIT), copiado en `panel/panel/mapa/three/`: no se pide nada a otras webs.
 
