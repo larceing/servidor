@@ -346,6 +346,22 @@ def disponible(filas: list) -> float | None:
 
 # ── montar el mapa ───────────────────────────────────────────────────────────
 
+def guardar(p: Path, texto: str, lector: int | None = None) -> None:
+    """Atomico, y solo para root y, si se dice, el grupo `lector`: el mapa enseña toda la infraestructura."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(texto)
+    if lector is not None:
+        try:
+            os.chown(tmp, -1, lector)
+        except PermissionError:   # sin ser root (pruebas)
+            pass
+        os.chmod(tmp, 0o640)
+    os.replace(tmp, p)
+
+
 class Mapa:
     """`s` es el modulo servidor (sus funciones de leer: cfg, registro, run...)."""
 
@@ -662,13 +678,13 @@ class Mapa:
         except (OSError, ValueError):
             hist = {}
         hist = apuntar(hist, datos["piezas"], time.time())
-        s.escribir(f, json.dumps(hist, separators=(",", ":"), ensure_ascii=False))
+        guardar(f, json.dumps(hist, separators=(",", ":"), ensure_ascii=False))
         for p in datos["piezas"]:
             h = hist["piezas"][p["id"]]
             p["latidos"], p["dia"], p["mes"] = h["l"], disponible(h["h"]), disponible(h["d"])
         datos["desde"] = min((_dt.date.fromordinal(719163 + h["d"][0][0]).isoformat() for h in hist["piezas"].values() if h["d"]), default="")
         datos["cambios"] = hist["cambios"]
-        s.escribir(s.DIR / "estado" / "mapa.json", json.dumps(datos, separators=(",", ":"), ensure_ascii=False))
+        guardar(s.DIR / "estado" / "mapa.json", json.dumps(datos, separators=(",", ":"), ensure_ascii=False), s.PANEL_UID)
         return datos
 
 

@@ -582,14 +582,67 @@ class Mapa(unittest.TestCase):
     def poner(self, fecha):
         Path(TMP, "estado", "mapa.json").write_text(json.dumps({"fecha": fecha, "piezas": [{"id": "srv", "s": "viva", "que": ""}]}))
 
-    def test_solo_it_y_solo_en_dev(self):
-        it = cliente("henry", ["/IT"], entorno="dev")
-        self.assertIn('id="t-mapa"', it.get("/portada/").text)
-        self.assertEqual(it.get("/ajustes/mapa/datos.json").json()["piezas"][0]["s"], "viva")
-        for c in (cliente("henry", ["/IT"], entorno="pro"), cliente("ana", ["/DEV/Tareas"], entorno="dev"), cliente(entorno="dev")):
+    def test_solo_it_en_los_dos_entornos(self):
+        for ent in ("dev", "pro"):
+            it = cliente("henry", ["/IT"], entorno=ent)
+            self.assertIn('id="t-mapa"', it.get("/portada/").text)
+            self.assertEqual(it.get("/ajustes/mapa/datos.json").json()["piezas"][0]["s"], "viva")
+        for c in (cliente("ana", ["/PRO/Tareas/Admin"]), cliente("ana", ["/DEV/Tareas"], entorno="dev"), cliente(entorno="dev"), cliente()):
             self.assertNotIn('id="t-mapa"', c.get("/portada/").text if c.cookies else "")
             for f in ("datos.json", "mapa.js"):
                 self.assertEqual(c.get(f"/ajustes/mapa/{f}").status_code, 404)
+
+    def test_solo_en_la_direccion_del_entorno(self):
+        c = cliente("henry", ["/IT"])
+        self.assertEqual(c.get("/ajustes/mapa/datos.json", headers={"Host": "otra.ejemplo.com"}).status_code, 404)
+
+    def test_la_cookie_sola_no_basta(self):
+        """Ni copiada a la otra dirección, ni después de salir, ni sin un login de este panel."""
+        c = cliente("henry", ["/IT"], entorno="dev")
+        cookie = {"Cookie": f"servidor_sesion={c.cookies['servidor_sesion']}"}
+        self.assertEqual(cliente().get("/ajustes/mapa/datos.json", headers=cookie).status_code, 401)
+        self.assertEqual(cliente(entorno="dev").get("/ajustes/mapa/datos.json", headers=cookie).status_code, 200)
+        c.get("/ajustes/salir", follow_redirects=False)
+        self.assertEqual(cliente(entorno="dev").get("/ajustes/mapa/datos.json", headers=cookie).status_code, 401)
+
+    def pasado(self, segundos, **kc):
+        """Lo que contesta el mapa si el permiso se miró hace `segundos` y Keycloak responde `kc`."""
+        panel._vivas.clear()
+        c = cliente("henry", ["/IT"])
+        v = next(iter(panel._vivas.values()))
+        v["visto"] -= segundos
+        with mock.patch.object(panel, "renovar", **kc) as m:
+            return c.get("/ajustes/mapa/datos.json").status_code, m.called, len(panel._vivas)
+
+    def test_el_permiso_se_vuelve_a_preguntar(self):
+        self.assertEqual(self.pasado(60, return_value=None), (200, False, 1))
+        self.assertEqual(self.pasado(16 * 60, return_value=["IT"]), (200, True, 1))
+        self.assertEqual(self.pasado(16 * 60, return_value=["PRO/Tareas"]), (401, True, 0))   # ya no es de IT
+        self.assertEqual(self.pasado(16 * 60, return_value=None), (401, True, 0))             # cuenta cerrada
+        caido = panel.httpx.ConnectError("no")
+        self.assertEqual(self.pasado(16 * 60, side_effect=caido), (200, True, 1))
+        self.assertEqual(self.pasado(61 * 60, side_effect=caido), (401, True, 1))
+
+    def test_renovar_habla_con_keycloak(self):
+        v = {"usuario": "henry", "cliente": ("servidor", "x"), "refresco": "r1"}
+        R = panel.httpx.Response
+        with mock.patch.object(panel.httpx, "post", return_value=R(200, json={"access_token": "a", "refresh_token": "r2"})), \
+             mock.patch.object(panel.httpx, "get", return_value=R(200, json={"preferred_username": "henry", "groups": ["/IT"]})):
+            self.assertEqual(panel.renovar(v), ["IT"])
+        self.assertEqual(v["refresco"], "r2")
+        with mock.patch.object(panel.httpx, "post", return_value=R(400, json={})):
+            self.assertIsNone(panel.renovar(v))
+        with mock.patch.object(panel.httpx, "post", return_value=R(503)), self.assertRaises(panel.httpx.HTTPError):
+            panel.renovar(v)
+        self.assertIsNone(panel.renovar({**v, "refresco": ""}))
+
+    def test_cabeceras_de_seguridad(self):
+        c = cliente("henry", ["/IT"])
+        for camino in ("/portada/", "/ajustes/", "/ajustes/mapa/datos.json"):
+            h = c.get(camino).headers
+            self.assertEqual((h["x-frame-options"], h["x-content-type-options"]), ("SAMEORIGIN", "nosniff"), camino)
+            self.assertIn("frame-ancestors 'self'", h["content-security-policy"])
+        self.assertIn("connect-src 'self'", c.get("/portada/").headers["content-security-policy"])
 
     def test_sin_latidos_nada_sale_bien(self):
         self.poner("2020-01-01T00:00:00Z")

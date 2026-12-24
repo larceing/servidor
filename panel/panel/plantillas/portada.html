@@ -105,7 +105,7 @@ async function ver() {
   const si = location.hash === "#mapa";
   $("t-mapa").setAttribute("aria-selected", si); $("t-apps").setAttribute("aria-selected", !si);
   $("mapa").hidden = !si; $("p-apps").hidden = si;
-  document.querySelectorAll(".buscar").forEach(b => { b.hidden = si; });
+  document.querySelectorAll(".buscar,.tope .sub").forEach(b => { b.hidden = si; });
   if (si && !mapa) { mapa = true; (await import("/ajustes/mapa/vivo.js?v={{ version }}")).arrancar($("mapa")); }
 }
 $("t-mapa").onclick = () => { location.hash = "mapa"; };

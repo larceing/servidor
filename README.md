@@ -262,9 +262,16 @@ arranca **la misma versión** que dice `copia.json`. Al acabar se borran la carp
 ## El mapa del servidor
 
 Pestaña **Mapa** de la portada: servidor, dominios, portales, apps, dockers, bases de datos y copias,
-con lo que usa cada uno, filtros, tabla, latidos y un simulacro de averías («¿Y si falla?»). **Solo IT y,
-por ahora, solo en la portada de DEV** (`MAPA_EN` en `panel/panel/app.py`), aunque enseña los dos entornos.
+con lo que usa cada uno, filtros, tabla, latidos y un simulacro de averías («¿Y si falla?»). Sale en la
+portada de DEV y en la de PRO (`MAPA_EN` en `panel/panel/app.py`), **solo a IT**, y enseña los dos entornos.
 
+- **Quién lo ve.** Solo en la dirección del propio entorno, nunca en la de un cliente. La sesión de 12 horas no
+  basta: cada 15 minutos se pregunta a Keycloak si esa persona sigue siendo de IT, y si no, el mapa se quita de la
+  pantalla. Si Keycloak no contesta, vale lo último que dijo, como mucho una hora. Al actualizar el panel hay
+  que volver a entrar (sin contraseña si la sesión de Keycloak sigue abierta).
+- **Cómo viaja y se guarda.** Hasta el servidor va por HTTPS; por dentro, por la red de Docker. `estado/mapa.json` solo lo leen root
+  y el panel, y `estado/mapa_historia.json` solo root. La portada no puede mandar datos a otras webs (`connect-src`).
+- **Excepciones al estándar.** Va en la portada, que no es una app: sin React ni MUI, y solo en español.
 - Lo hace `mapa.py` en un hilo del agente, una vez por minuto. **Solo mira**: no cambia nada. No hay que
   dar de alta nada: sale del registro, de Docker y de los hosts de Nginx Proxy Manager.
 - Mira la salud de cada contenedor (si no tiene, si contesta en su puerto), cada dominio como un
