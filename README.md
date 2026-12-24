@@ -153,6 +153,19 @@ anterior y después se despliega la nueva. Volver atrás: «ninguno», desplegar
 nombre a la anterior. Las llaves que ya usaban las otras apps se heredan en la app nueva
 (ver `docs/NUEVA_APP.md`), así que nadie tiene que crear otra conexión.
 
+### Su base de datos, en una red privada
+
+Todas las apps comparten la red del proxy. Una base que esté también ahí la puede intentar abrir cualquiera
+de ellas. Si la base tiene su propia red (la de su `docker-compose.yml`), se mete la app en esa red y se saca
+la base de la compartida, en este orden:
+
+1. `servidor red ID ENT RED` (por ejemplo `servidor red inventario dev inventario-bd_default`). Rehace el
+   contenedor con la misma versión y, si no responde, lo deja como estaba. Se guarda en
+   `apps/<id>/<ENT>/.env` (`RED_PRIVADA`) y se conserva en cada despliegue.
+2. Se quita la red del proxy de la base, en su `docker-compose.yml`.
+
+Para volver atrás, al revés: la base otra vez en la red del proxy y `servidor red ID ENT quitar`.
+
 ### Pasar a PRO
 
 Ajustes → **Pasar a PRO**: pone en PRO la versión que DEV dice tener. Con `workflow`,
