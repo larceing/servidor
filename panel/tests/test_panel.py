@@ -555,11 +555,13 @@ class Principal(unittest.TestCase):
         with mock.patch.object(github, "leer_manifiesto", return_value=[{"ruta": "linai"}, {"ruta": "paginas"}]):
             c.post("/ajustes/apps/anadir/", data={"repo": "yo/spsil-proyecto", "dentro": "spsil", "solo": "linai",
                                                   "contenedor_pro": "spsil-linai", "tambien_dev": "linai-vieja-dev",
-                                                  "tambien_pro": "", "csrf": csrf})
+                                                  "tambien_pro": "", "direccion_dev": "lin", "csrf": csrf})
         pets = [json.loads(p.read_text())["datos"] for p in Path(TMP, "peticiones").glob("*.json")]
         self.assertEqual(len(pets), 1)
         self.assertEqual((pets[0]["dentro"], pets[0]["manifiesto"]["ruta"], pets[0]["contenedor_pro"]), ("spsil", "linai", "spsil-linai"))
         self.assertEqual(pets[0]["tambien_dev"], "linai-vieja-dev")
+        self.assertEqual(pets[0]["direccion_dev"], "lin")
+        self.assertNotIn("direccion_pro", pets[0])
         self.assertNotIn("tambien_pro", pets[0])   # vacío: se queda lo que hubiera
 
     def test_estaticos_sin_salirse(self):
