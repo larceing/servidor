@@ -69,7 +69,7 @@ export async function montarMapa(raiz, datos, op = {}) {
   let E, escena = null;
   raiz.classList.add('mapa');
   const opc = (id, t, l) => `<select id="${id}" aria-label="${t}"><option value="">${t}: todos</option>${l.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('')}</select>`;
-  raiz.innerHTML = `<div class="m-cab"><span class="m-bola"></span><div role="status"><h2></h2><p></p></div><button data-fin hidden>Terminar simulacro</button></div>
+  raiz.innerHTML = `<div class="m-cab"><span class="m-bola"></span><div role="status"><h2></h2><p></p></div></div>
     <div class="m-tipos" role="group" aria-label="Filtrar por tipo"></div>
     <div class="m-filtros"><input id="m-q" type="search" placeholder="Buscar: nombre, imagen, dominio…" aria-label="Buscar" autocomplete="off">${opc('m-cliente', 'Cliente', clientes.map(c => [c, c]))}${opc('m-estado', 'Estado', Object.entries(TXT))}<button data-limpiar hidden>Quitar filtros</button>
       <div class="m-vista" role="group" aria-label="Vista"><button data-vista="">Mapa</button><button data-vista="tabla">Tabla</button><button data-vista="latidos">Latidos</button></div></div>
@@ -77,7 +77,8 @@ export async function montarMapa(raiz, datos, op = {}) {
       <div class="m-plantas" role="group" aria-label="Plantas">${[{ id: '', nombre: 'Todo' }, ...datos.plantas].map(p => `<button data-pl="${esc(p.id)}">${esc(p.nombre)}</button>`).join('')}</div>
       <div class="m-zoom"><button data-z=".82" aria-label="Acercar">+</button><button data-z="1.22" aria-label="Alejar">−</button></div></div>
     <div class="m-tabla" hidden></div>
-    <div class="m-panel" aria-label="Detalle" tabindex="-1"></div>`;
+    <div class="m-panel" aria-label="Detalle" tabindex="-1"></div>
+    <div class="m-sim" role="group" aria-label="Simulacro" hidden><span></span><button data-fin>Quitar la prueba</button></div>`;
   const q = s => raiz.querySelector(s), nom = id => P[id].nombre, planta = id => datos.plantas.find(x => x.id === P[id].planta).nombre;
   const ico = id => `<span class="m-ico ${E.est[id].s}" style="--c:var(--${E.est[id].s})">${P[id].icono ? `<img src="${esc(P[id].icono)}" alt="">` : esc(P[id].nombre[0])}</span>`;
   const fila = (id, sub) => `<li><button class="f" data-id="${esc(id)}">${ico(id)}<span>${esc(nom(id))}<small>${esc(sub)}</small></span></button></li>`;
@@ -93,7 +94,8 @@ export async function montarMapa(raiz, datos, op = {}) {
     q('h2').textContent = S.sim ? 'Simulacro: ' + nom(S.sim) + ' no responde' : t.caida || t.aviso ? [t.caida && n(t.caida, 'fallo', 'fallos'), t.aviso && n(t.aviso, 'aviso', 'avisos')].filter(Boolean).join(' y ') : 'Todo correcto';
     q('.m-cab p').textContent = S.sim ? (af ? `Afectaría a ${n(af, 'pieza', 'piezas')}. En tu servidor no ha pasado nada.` : 'No afectaría a ninguna otra pieza.') : `De ${datos.piezas.length} piezas, ${t.viva} van bien${t.abre ? `, ${t.abre} solo contestan` : ''} y ${t.sinvig} están sin vigilar.`;
     const b = q('.m-bola'); b.style.setProperty('--c', `var(--${t.caida ? 'caida' : t.aviso ? 'aviso' : 'viva'})`); b.classList.toggle('quieta', !!t.caida);
-    q('[data-fin]').hidden = !S.sim; q('[data-limpiar]').hidden = !hay;
+    q('.m-sim').hidden = !S.sim; q('.m-sim span').textContent = S.sim ? `Prueba en marcha: ${nom(S.sim)} no responde. Es de mentira.` : '';   // siempre a la vista, aunque se haya bajado por la página
+    q('[data-limpiar]').hidden = !hay;
     q('.m-tipos').innerHTML = datos.tipos.map(x => { const l = datos.piezas.filter(p => p.tipos.includes(x.id) && pasa(p, true)), c = cuenta(l);
       return `<button data-tipo="${esc(x.id)}" aria-pressed="${S.tipo === x.id}"><b>${l.length}</b> ${esc(x.nombre)}<span class="m-barra">${Object.entries(c).filter(([, v]) => v).map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</span><small>${[c.caida && n(c.caida, 'fallo', 'fallos'), c.aviso && n(c.aviso, 'aviso', 'avisos'), c.abre && n(c.abre, 'solo contesta', 'solo contestan'), c.sinvig && c.sinvig + ' sin vigilar'].filter(Boolean).join(', ') || (l.length ? 'todo bien' : 'ninguno')}</small></button>`; }).join('');
     raiz.querySelectorAll('[data-pl]').forEach(x => x.setAttribute('aria-pressed', x.dataset.pl === (S.pl || '')));
@@ -127,7 +129,7 @@ export async function montarMapa(raiz, datos, op = {}) {
         <p class="m-est" style="--c:var(--${e.s})">${esc(texto(id))}</p>${cad.length ? `<p class="s">Viene de: ${cad.map(esc).join(', que depende de ')}</p>` : ''}
         ${p.datos?.length ? `<dl>${p.datos.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl>` : ''}
         ${p.historia?.length ? `<h4>Última hora</h4>${tira(p)}<p class="s">Bien el ${pct(p.dia)} en 24 horas y el ${pct(p.mes)} en 30 días.</p>` : ''}
-        ${S.sim === id ? '' : `<button data-sim="${esc(id)}">¿Y si falla?</button>`}
+        ${S.sim === id ? '<button data-fin>Quitar la prueba</button>' : `<button data-sim="${esc(id)}">¿Y si falla?</button>`}
         ${usa.length ? `<h4>Necesita (${usa.length})</h4><ul>${usa.map(x => fila(x.a, 'Si falla: ' + x.si[0].toLowerCase() + x.si.slice(1) + so(x))).join('')}</ul>` : ''}
         ${la.length ? `<h4>La usan (${la.length})</h4><ul>${la.map(x => fila(x.de, 'Si falla: ' + x.si[0].toLowerCase() + x.si.slice(1) + so(x))).join('')}</ul>` : ''}`;
     } else {
@@ -150,6 +152,7 @@ export async function montarMapa(raiz, datos, op = {}) {
     else if ('limpiar' in d) { S.tipo = S.cliente = S.estado = S.q = ''; campos(); } else return;
     pintar();
   });
+  raiz.addEventListener('keydown', ev => { if (ev.key === 'Escape' && S.sim) { S.sim = null; pintar(); } });
   const campos = () => { q('#m-q').value = S.q; q('#m-cliente').value = S.cliente; q('#m-estado').value = S.estado; };
   for (const [i, k] of [['q', 'q'], ['cliente', 'cliente'], ['estado', 'estado']]) q('#m-' + i).addEventListener('input', e => { S[k] = e.target.value; S.sel = null; pintar(); });
   const forma = d => JSON.stringify([d.piezas.map(p => [p.id, p.planta, p.zona, p.corto]), d.conexiones]);
