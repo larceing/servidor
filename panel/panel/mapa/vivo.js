@@ -1,7 +1,7 @@
 // Une el mapa con los latidos de verdad: pide los datos cada 30 s mientras se está mirando.
 import { montarMapa } from './mapa.js';
 const CADA = 30000;
-const letras = { v: 'viva', a: 'aviso', c: 'caida', s: 'sinvig', '-': 'sinvig' };
+const letras = { v: 'viva', a: 'aviso', c: 'caida', p: 'abre', s: 'sinvig', '-': 'sinvig' };
 
 async function pedir() {
   const r = await fetch('/ajustes/mapa/datos.json', { cache: 'no-store' });

@@ -13,8 +13,8 @@ De donde sale cada cosa:
   «esta usa aquella»          del nombre de host que hay en su configuracion. Solo se guarda
                               el nombre del otro contenedor: nunca una variable ni una clave.
 
-Los estados: viva, aviso, caida y sinvig (en marcha, pero nadie comprueba que vaya
-bien). Lo que no se ha podido mirar es sinvig, nunca viva."""
+Los estados: viva (se ha comprobado), abre (contesta en su puerto y nada mas), aviso, caida
+y sinvig (en marcha, pero no se sabe). Lo que no se ha podido mirar es sinvig, nunca viva."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -35,13 +35,17 @@ CADA_DOMINIOS = 600        # cada cuanto se vuelve a leer la lista de Nginx Prox
 LATIDOS = 60               # ultimos latidos que se guardan de cada pieza (uno por letra)
 HORAS, DIAS = 24, 30       # y los totales por hora y por dia
 CAMBIOS = 40
-LETRA = {"viva": "v", "aviso": "a", "caida": "c", "sinvig": "s"}
-PEOR = {"viva": 0, "sinvig": 1, "aviso": 2, "caida": 3}
+CADA_BASES = 3600          # cada cuanto se buscan las bases que van dentro de las apps
+LETRA = {"viva": "v", "abre": "p", "aviso": "a", "caida": "c", "sinvig": "s"}
+PEOR = {"viva": 0, "abre": 1, "sinvig": 2, "aviso": 3, "caida": 4}
 
 BASES = re.compile(r"(?:^|/)(postgres|postgis|mariadb|mysql|mongo|redis|valkey|mssql)[^/]*\Z", re.I)
 EN_URL = re.compile(r"://(?:[^@/\s]*@)?([A-Za-z0-9][A-Za-z0-9_.-]*)")
 VARIABLE_HOST = re.compile(r"(?:HOST|HOSTNAME|SERVER|SERVIDOR)\Z", re.I)
 NOMBRE_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}(?::\d{1,5})?\Z")
+
+# Un servicio de fuera del que solo se ve su clave (el nombre de la variable, nunca su valor)
+POR_CLAVE = {"RESEND_API_KEY": "api.resend.com", "OPENAI_API_KEY": "api.openai.com", "ANTHROPIC_API_KEY": "api.anthropic.com"}
 
 PLANTAS = [{"id": "net", "nombre": "Internet"}, {"id": "pro", "nombre": "PRO", "reparto": "apps"},
            {"id": "dev", "nombre": "DEV", "reparto": "apps"}, {"id": "base", "nombre": "Base común"},
@@ -49,20 +53,26 @@ PLANTAS = [{"id": "net", "nombre": "Internet"}, {"id": "pro", "nombre": "PRO", "
 TIPOS = [{"id": i, "nombre": n, "uno": u} for i, n, u in (
     ("servidor", "Servidor", "Servidor"), ("portal", "Portales", "Portal"), ("dominio", "Dominios y DNS", "Dominio"),
     ("app", "Apps", "App"), ("docker", "Dockers", "Docker"), ("bd", "Bases de datos", "Base de datos"),
-    ("copia", "Copias", "Copia"))]
+    ("copia", "Copias", "Copia"), ("fuera", "Servicios de fuera", "Servicio de fuera"))]
 
 
 # ── mirar ────────────────────────────────────────────────────────────────────
 
-def contenedores(run) -> list[dict]:
+def contenedores(run, de_imagen: dict) -> list[dict]:
     """Lo que hace falta de cada contenedor. Las variables se usan aqui para ver con quien
-    habla y no salen de esta funcion."""
+    habla y no salen de esta funcion. de_imagen: {imagen: sus variables} (se rellena y se guarda en
+    memoria), para no contar lo que ya trae la imagen y no ha puesto nadie."""
     ids = run(["docker", "ps", "-aq", "--no-trunc"], timeout=30).split()
     if not ids:
         return []
     salida = []
     # 0 y 1: si uno desaparece entre medias, inspect da 1 pero lista los demas
-    for x in json.loads(run(["docker", "inspect", *ids], ok=(0, 1), timeout=60) or "[]"):
+    todos = json.loads(run(["docker", "inspect", *ids], ok=(0, 1), timeout=60) or "[]")
+    nuevas = sorted({x.get("Image") or "" for x in todos} - set(de_imagen) - {""})
+    if nuevas:
+        for i in json.loads(run(["docker", "image", "inspect", *nuevas], ok=(0, 1), timeout=60) or "[]"):
+            de_imagen[i["Id"]] = set((i.get("Config") or {}).get("Env") or [])
+    for x in todos:
         conf, estado, host = x.get("Config") or {}, x.get("State") or {}, x.get("HostConfig") or {}
         nombre = x["Name"].lstrip("/")
         politica = (host.get("RestartPolicy") or {}).get("Name") or "no"
@@ -76,7 +86,8 @@ def contenedores(run) -> list[dict]:
         salida.append({"id": x["Id"], "nombre": nombre, "imagen": conf.get("Image") or "", "redes": redes, "ip": ip,
                        "puertos": puertos, "estado": estado.get("Status") or "", "reinicios": x.get("RestartCount") or 0,
                        "salud": (estado.get("Health") or {}).get("Status") or "", "desde": estado.get("StartedAt") or "",
-                       "tope": round((host.get("Memory") or 0) / 1048576), "habla_con": hosts_de(conf.get("Env") or [])})
+                       "tope": round((host.get("Memory") or 0) / 1048576), "habla_con": hosts_de([v for v in conf.get("Env") or [] if v not in de_imagen.get(x.get("Image"), ())]),
+                       "carpetas": [m["Source"] for m in x.get("Mounts") or [] if m.get("Type") in ("volume", "bind") and m.get("Source")]})
     return salida
 
 
@@ -85,6 +96,8 @@ def hosts_de(variables: list) -> list[str]:
     vistos = set()
     for v in variables:
         k, _, valor = v.partition("=")
+        if valor and k in POR_CLAVE:
+            vistos.add(POR_CLAVE[k])
         vistos.update(EN_URL.findall(valor))
         if VARIABLE_HOST.search(k) and NOMBRE_HOST.match(valor):
             vistos.add(valor.split(":")[0])
@@ -106,6 +119,79 @@ def memoria(cid: str) -> int | None:
         return round(max(0, usa - (int(cache[1]) if cache else 0)) / 1048576)
     except (OSError, ValueError):
         return None
+
+
+def bases_dentro(carpetas: list) -> list[dict]:
+    """Las bases de datos que una app lleva en sus propios datos (SQLite o Postgres): motor, nombre y MB.
+    Solo mira nombres, tamaños y la firma del fichero. No sigue enlaces y tiene un tope de ficheros."""
+    vistas, quedan = [], 5000
+
+    def pesa(d: str) -> int:
+        total, n = 0, 0
+        for raiz, _, fs in os.walk(d):
+            for f in fs:
+                n += 1
+                try:
+                    total += os.lstat(os.path.join(raiz, f)).st_size
+                except OSError:
+                    pass
+            if n > 20000:
+                break
+        return total
+
+    for base in carpetas:
+        pila = [(base, 0)] if os.path.isdir(base) and os.path.dirname(base) != "/" else []
+        while pila and quedan > 0:
+            d, hondo = pila.pop()
+            try:
+                hijos = sorted(os.scandir(d), key=lambda e: e.name)
+            except OSError:
+                continue
+            quedan -= len(hijos)
+            if any(e.name == "PG_VERSION" for e in hijos):
+                vistas.append({"motor": "Postgres", "nombre": "", "mb": pesa(d) / 1e6})
+                continue
+            for e in hijos:
+                if e.is_dir(follow_symlinks=False) and hondo < 5:
+                    pila.append((e.path, hondo + 1))
+                elif e.name.endswith((".db", ".sqlite", ".sqlite3")) and e.is_file(follow_symlinks=False):
+                    try:
+                        with open(e.path, "rb") as f:
+                            if f.read(15) == b"SQLite format 3":
+                                # lo ultimo que se ha escrito puede estar aun en el -wal
+                                pesan = sum(x.stat(follow_symlinks=False).st_size for x in hijos if x.name in (e.name, e.name + "-wal"))
+                                vistas.append({"motor": "SQLite", "nombre": e.name, "mb": pesan / 1e6})
+                    except OSError:
+                        pass
+    return vistas
+
+
+def copia_general(carpeta: str) -> dict | None:
+    """La copia nocturna de todo el servidor (la hace su propio script): una carpeta AAAA-MM-DD por
+    noche y ULTIMA_COPIA_OK, que solo se reescribe si no fallo nada. None si aqui no hay."""
+    d = Path(carpeta)
+    try:
+        noches = sorted(x.name for x in d.iterdir() if re.fullmatch(r"\d{4}-\d\d-\d\d", x.name))
+        if not noches:
+            return None
+        ok = d / "ULTIMA_COPIA_OK"
+        buena = ok.stat().st_mtime if ok.exists() else 0.0
+        # la de esta noche puede estar a medias: se mira la ultima que termino bien
+        dia = time.strftime("%Y-%m-%d", time.gmtime(buena))
+        noche = max((n for n in noches if n <= dia), default=noches[-1])
+        ficheros = {f.name: f.stat().st_size for f in (d / noche).iterdir() if f.is_file()}
+        return {"noches": len(noches), "buena": buena,
+                "ficheros": sorted(ficheros), "mb": round(sum(ficheros.values()) / 1e6)}
+    except OSError:
+        return None
+
+
+def en_la_general(c: dict, ficheros: list) -> bool:
+    """Si sus datos van en la copia general: su base (<contenedor>.sql...), su
+    carpeta (<contenedor>.tar...) o uno de sus volumenes."""
+    nombres = {c["nombre"], re.sub(r"-1\Z", "", c["nombre"])}
+    suyos = [f"{n}.{t}." for n in nombres for t in ("sql", "tar")] + [f"volumen-{m[1]}.tar." for m in (re.search(r"/volumes/([^/]+)/_data\Z", x) for x in c["carpetas"]) if m]
+    return any(f.startswith(s) for f in ficheros for s in suyos)
 
 
 def puerto_abierto(ip: str, puerto: int) -> bool:
@@ -151,6 +237,10 @@ def maquina() -> dict:
             "nucleos": os.cpu_count() or 1, "reiniciar": Path("/run/reboot-required").exists()}
 
 
+def zona_de(dom: str) -> str:
+    return ".".join(dom.split(".")[-2:])
+
+
 # ── juzgar (sin tocar nada: se prueba con datos inventados) ──────────────────
 
 def peor(*notas: tuple) -> tuple:
@@ -189,11 +279,13 @@ def juzgar_contenedor(c: dict, puerto: bool | None, antes_abria: bool, mem: int 
     elif c["salud"] == "healthy":
         notas.append(("viva", ""))
     elif puerto:
-        notas.append(("viva", "Contesta en su puerto (comprobación sencilla)"))
+        notas.append(("abre", ""))
     elif puerto is False and antes_abria:
         notas.append(("caida", "Ha dejado de contestar en su puerto"))
     else:
-        notas.append(("sinvig", ""))
+        ps = c.get("puertos") or []
+        notas.append(("sinvig", "En marcha, pero no se puede comprobar: " + (
+            f"no contesta en el puerto que declara ({', '.join(map(str, ps[:4]))})" if puerto is False and ps else "no dice en qué puerto escucha")))
     if mem is not None and c["tope"] and mem >= c["tope"] * .9:
         notas.append(("aviso", f"Usa {mem} de los {c['tope']} MB que tiene de tope"))
     return peor(*notas)
@@ -260,7 +352,9 @@ class Mapa:
     def __init__(self, s):
         self.s = s
         self.hosts, self.hosts_t, self.ip, self.nota = [], 0.0, "", ""
-        self.abrian: set = set()   # contenedores cuyo puerto ha contestado alguna vez
+        self.abrian: set = set()   # contenedores (y servicios de fuera) que han contestado alguna vez
+        self.de_imagen: dict = {}
+        self.dentro, self.dentro_t = {}, 0.0   # {contenedor: sus bases internas}
 
     def leer_dominios(self) -> None:
         if time.time() - self.hosts_t < CADA_DOMINIOS and self.hosts_t:
@@ -279,6 +373,30 @@ class Mapa:
         except (self.s.Error, OSError):
             pass
 
+    def servicios_de_fuera(self, c: dict, conts: list) -> dict:
+        """{host de fuera: contenedores que lo tienen en su configuracion}"""
+        s = self.s
+        nuestros = {zona_de(d) for d in [h["dom"] for h in self.hosts] + [s.dominio(c, e) for e in s.ENTORNOS] if d}
+        fuera: dict = {}
+        for x in conts:
+            for h in {h.lower() for h in x["habla_con"]}:
+                if s.DOMINIO.match(h) and zona_de(h) not in nuestros and not h.endswith((".internal", ".local", ".localhost")) and not quien_es(h, conts):
+                    fuera.setdefault(h, set()).add(x["nombre"])
+        # lo que usa el propio servidor
+        if any(x["nombre"] == s.PANEL for x in conts):
+            fuera.setdefault("api.github.com", set()).add(s.PANEL)
+            if (s.DIR / ".cloudflare.env").exists():
+                fuera.setdefault("api.cloudflare.com", set()).add(s.PANEL)
+        almacen = self.almacen()
+        if almacen:
+            fuera.setdefault(almacen, set())   # lo usan las copias, no un contenedor
+        return fuera
+
+    def almacen(self) -> str:
+        """El host donde se guardan fuera las copias cifradas, si lo hay."""
+        h = self.s._destino().get("S3_DIRECCION", "").removeprefix("https://").split("/")[0].lower()
+        return h if self.s.DOMINIO.match(h) else ""
+
     def _dns(self, dom: str) -> tuple:
         try:
             ip = socket.gethostbyname(dom)
@@ -288,15 +406,20 @@ class Mapa:
 
     def montar(self) -> dict:
         s, c = self.s, self.s.cfg()
-        reg, conts = s.registro(), contenedores(s.run)
+        reg, conts = s.registro(), contenedores(s.run, self.de_imagen)
         self.leer_dominios()
         vivos = {x["nombre"] for x in conts}
-        self.abrian &= vivos
+        self.abrian = {a for a in self.abrian if a in vivos or a.startswith("fuera:")}
+        if time.time() - self.dentro_t > CADA_BASES or set(self.dentro) != vivos:
+            self.dentro_t = time.time()
+            self.dentro = {x["nombre"]: [] if BASES.search(x["imagen"].split("@")[0]) else bases_dentro(x["carpetas"]) for x in conts}
+        fuera = self.servicios_de_fuera(c, conts)
         with ThreadPoolExecutor(max_workers=8) as pool:
             sin_salud = [x for x in conts if x["estado"] == "running" and not x["salud"] and x["ip"] and x["puertos"]]
             puertos = dict(zip((x["nombre"] for x in sin_salud),
                                pool.map(lambda x: any(puerto_abierto(x["ip"], p) for p in x["puertos"][:4]), sin_salud)))
             webs = dict(zip((h["dom"] for h in self.hosts), pool.map(lambda h: (self._dns(h["dom"]), mirar_web(h["dom"])), self.hosts)))
+            contestan = dict(zip(fuera, pool.map(lambda h: puerto_abierto(h, 443), fuera)))
             portales = [(ida, d, e) for ida, d in reg.items() if d["manifiesto"].get("principal") for e in c["_gestionados"]
                         if not s.en_su_dominio(reg, d, e) and s.dominio(c, e) and e not in d["ocultas"]]
             ve = list(pool.map(lambda x: mirar_web(s.dominio(c, x[2]), s.camino(reg, x[1], x[2]) + "/"), portales))
@@ -335,6 +458,11 @@ class Mapa:
                 ["Comprobación", {"": "Solo su puerto" if abre is not None else "No tiene"}.get(x["salud"], "La suya, de Docker")],
                 ["Memoria", ("" if mem is None else f"{mem} MB, ") + (f"tope {x['tope']} MB" if x["tope"] else "sin tope propio")],
                 ["En marcha desde", x["desde"][:10]], ["Reinicios", str(x["reinicios"])]]
+            internas = self.dentro.get(x["nombre"]) or []
+            if internas:
+                tipos = [*tipos, "bd"]
+                datos += [["Base de datos", " ".join(filter(None, (b["motor"], b["nombre"]))) + f", {b['mb']:.1f} MB, dentro de la app".replace(".", ",")]
+                          for b in internas[:6]]
             p = pieza(ident, planta, zona, nombre, [*tipos, "docker"], peor(suya, nota),
                       mem=mem, tope=x["tope"], version=corta.partition(":")[2].removeprefix("sha-"), datos=datos, **mas)
             lazo(ident, "srv", "Se para con él", corta=True, base=True)
@@ -346,7 +474,7 @@ class Mapa:
         proxy = {c["RED_PROXY"]}
 
         # las apps del registro, en cada entorno
-        for ida, d in reg.items():
+        for ida, d in sorted(reg.items(), key=lambda x: x[1]["manifiesto"]["despliegue"]["tipo"] == "ninguno"):   # el contenedor es de quien lo despliega
             man = d["manifiesto"]
             if man.get("principal"):
                 continue
@@ -422,6 +550,27 @@ class Mapa:
                     else:
                         lazo(de_cont[x["nombre"]], a, "Pierde lo que hace con ella")
 
+        # sin nombre en sus variables (su configuracion va en un fichero): la unica base de su red privada
+        for x in conts:
+            redes = set(x["redes"]) - proxy
+            bases = [y for y in conts if BASES.search(y["imagen"].split("@")[0]) and redes & set(y["redes"])]
+            mia = de_cont[x["nombre"]]
+            if len(bases) == 1 and bases[0] is not x and x["puertos"] and not self.dentro.get(x["nombre"]) and not any(d == mia and "bd" in tipo_de[a] for d, a in lazos if a in tipo_de):
+                lazo(mia, de_cont[bases[0]["nombre"]], "Puede dejar de funcionar: comparte red privada con esa base")
+
+        # los servicios de fuera, uno por empresa
+        for zona in sorted({zona_de(h) for h in fuera}):
+            hs = sorted(h for h in fuera if zona_de(h) == zona)
+            abre, clave = any(contestan[h] for h in hs), f"fuera:{zona}"
+            nota = ("abre", "") if abre else ("caida", "Ha dejado de contestar") if clave in self.abrian else ("sinvig", "No contesta en el puerto 443: no se puede comprobar")
+            if abre:
+                self.abrian.add(clave)
+            pieza(f"f:{zona}", "net", "Fuera de tu servidor", zona, ["fuera"], nota, simbolo="nube",
+                  desc="Un servicio de otra empresa que usa algo de este servidor. Se deduce de su configuración, y no se ve si su cuenta o su clave van bien.", 
+                  datos=[["Direcciones", ", ".join(h if h != self.almacen() else zona for h in hs)]])   # la del almacen lleva el id de la cuenta
+            for n in {n for h in hs for n in fuera[h]}:
+                lazo(de_cont[n], f"f:{zona}", "Pierde lo que hace con ese servicio")
+
         # las portadas de cada cliente dentro de un entorno
         for (ida, d, e), w in zip(portales, ve):
             n = d["manifiesto"]["nombre"]
@@ -435,7 +584,7 @@ class Mapa:
         suyos = {s.dominio(c, e) for e in s.ENTORNOS} | set(cliente_de)
         for h in self.hosts:
             dom, (dns, w) = h["dom"], webs[h["dom"]]
-            zona = ".".join(dom.split(".")[-2:])
+            zona = zona_de(dom)
             destino = quien_es(h["host"], conts, set(npm["redes"]) if npm else None)
             nota = juzgar_destino(h["host"], conts, set(npm["redes"])) if npm else ("viva", "")
             pieza(f"d:{dom}", "net", zona, dom, ["dominio", "portal"] if dom in suyos else ["dominio"], peor(nota, dns, juzgar_web(w)),
@@ -446,6 +595,45 @@ class Mapa:
                 lazo(f"d:{dom}", f"c:{npm['nombre']}", "No se abre", corta=True, base=True)
             if len(destino) == 1:
                 lazo(f"d:{dom}", de_cont[destino[0]["nombre"]], "No se abre", corta=True)
+
+        # sin comprobacion propia, pero una visita de verdad por su dominio ha llegado hasta el
+        estados = {p["id"]: p for p in piezas}
+        solo_it = s.solo_it_lista()   # ahi contesta el login, no lo que hay detras
+        for h in self.hosts:
+            d, destino = estados[f"d:{h['dom']}"], quien_es(h["host"], conts, set(npm["redes"]) if npm else None)
+            if d["s"] != "viva" or len(destino) != 1:
+                continue
+            for x in (npm,) if h["dom"] in solo_it else (destino[0], npm):
+                p = x and estados[de_cont[x["nombre"]]]
+                if p and p["s"] == "abre" and p["que"] == "":
+                    p["s"], p["que"] = "viva", f"Contesta a las visitas de {h['dom']}"
+
+        # las bases que no usa nadie, y si DEV y PRO llevan lo mismo
+        usadas = {a for _, a in lazos}
+        for p in piezas:
+            if p["planta"] == "bd" and p["id"] not in usadas:
+                p["datos"].append(["La usa", "Nadie, que se vea. Puede ser un resto"])
+            if p["id"].startswith("a:") and p["version"]:
+                otra = estados.get(p["id"].rpartition("@")[0] + ("@pro" if p["planta"] == "dev" else "@dev"))
+                if otra and otra["version"]:
+                    p["datos"].append(["DEV y PRO", "Misma versión" if otra["version"] == p["version"] else "Versiones distintas"])
+
+        # la copia general, y quien entra en ella
+        g = copia_general(c.get("COPIA_GENERAL", "/opt/copias/datos"))
+        if g:
+            hace = (time.time() - g["buena"]) / 3600
+            pieza("cp:general", "bd", "Copias", "Copia general de cada noche", ["copia"],
+                  ("viva", "") if hace < 26 else ("caida", "Hace más de un día que no termina bien" if g["buena"] else "Ninguna ha terminado bien"),
+                  corto="General", simbolo="copia", desc="Cifrada, de las bases y los datos de todo el servidor. Aquí no se ve si además sale fuera.",
+                  datos=[["Última buena", time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(g["buena"])) if g["buena"] else "Ninguna"],
+                         ["Ocupa", f"{g['mb']} MB en {len(g['ficheros'])} ficheros"], ["Guarda", f"{g['noches']} noches"]])
+            lazo("cp:general", "srv", "Esta noche no habría copia", corta=True)
+            for x in conts:
+                p = estados[de_cont[x["nombre"]]]
+                if en_la_general(x, g["ficheros"]):
+                    p["datos"].append(["Copia", "Entra en la general de cada noche"])
+                elif "bd" in p["tipos"]:
+                    p["datos"].append(["Copia", "No la veo en la copia general"])
 
         # las copias cifradas de cada noche
         ayer = s._hace(26 * 3600)
@@ -459,6 +647,8 @@ class Mapa:
                 pieza(f"cp:{ida}@{e}", "bd", "Copias", f"Copia de {n} {e.upper()}", ["copia"], nota, corto=f"{n} {e.upper()}", simbolo="copia",
                       desc="La copia cifrada de cada noche.", datos=[["Última buena", (buena.get("fecha") or "Ninguna").replace("T", " ").replace("Z", " UTC")]])
                 lazo(f"cp:{ida}@{e}", f"a:{ida}@{e}", "No hay de qué hacer la copia")
+                if self.almacen():
+                    lazo(f"cp:{ida}@{e}", f"f:{zona_de(self.almacen())}", "La copia se queda solo en el servidor")
 
         hay = {p["id"] for p in piezas}
         return {"fecha": s.ahora(), "cada": CADA, "nota": self.nota, "plantas": PLANTAS, "tipos": TIPOS, "piezas": piezas,

@@ -4,14 +4,14 @@
 //   datos.tipos      [{id, nombre}]  los filtros de arriba; una pieza puede ser de varios
 //   datos.piezas     [{id, sitio, nombre, corto, planta, zona, cliente, tipos, icono|simbolo, desc,
 //                      s, que, datos: [[nombre, valor]], version, mem, tope}]
-//                    s = viva | aviso | caida | sinvig (en marcha, pero nadie comprueba que vaya bien)
+//                    s = viva | aviso | caida | abre (contesta, pero nadie comprueba que vaya bien) | sinvig (no se sabe)
 //   datos.conexiones [{de, a, si, corta, base, ficha}]  `de` usa `a`; `si` = qué pasa si falla;
 //   datos.cambios    [{t, id, nombre, s, que}]  lo que ha caído o se ha recuperado, lo último primero
 //   pieza.historia   [estado…] sus últimos latidos; pieza.dia y pieza.mes = % de los latidos que fueron bien
 //                    corta = sin eso no va; base = solo se dibuja si viene al caso; ficha = declarada, sin ver
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-const TXT = { viva: 'Bien', aviso: 'Aviso', caida: 'Fallo', sinvig: 'Sin vigilar' }, PESO = { caida: 0, aviso: 1, sinvig: 2, viva: 3 };
+const TXT = { viva: 'Bien', aviso: 'Aviso', caida: 'Fallo', abre: 'Solo contesta', sinvig: 'Sin vigilar' }, PESO = { caida: 0, aviso: 1, sinvig: 2, abre: 3, viva: 4 };
 const llano = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** El estado de cada pieza: el suyo, y si algo falla (o se simula), a quién alcanza. */
@@ -81,9 +81,9 @@ export async function montarMapa(raiz, datos, op = {}) {
   const q = s => raiz.querySelector(s), nom = id => P[id].nombre, planta = id => datos.plantas.find(x => x.id === P[id].planta).nombre;
   const ico = id => `<span class="m-ico ${E.est[id].s}" style="--c:var(--${E.est[id].s})">${P[id].icono ? `<img src="${esc(P[id].icono)}" alt="">` : esc(P[id].nombre[0])}</span>`;
   const fila = (id, sub) => `<li><button class="f" data-id="${esc(id)}">${ico(id)}<span>${esc(nom(id))}<small>${esc(sub)}</small></span></button></li>`;
-  const texto = id => E.est[id].que || { viva: 'Responde bien', sinvig: 'En marcha, pero nada comprueba que vaya bien' }[E.est[id].s] || TXT[E.est[id].s];
+  const texto = id => E.est[id].que || { viva: 'Responde bien', abre: 'Contesta, pero nada comprueba que vaya bien', sinvig: 'En marcha, pero nada comprueba que vaya bien' }[E.est[id].s] || TXT[E.est[id].s];
   const pasa = (p, sinTipo) => (sinTipo || !S.tipo || p.tipos.includes(S.tipo)) && (!S.cliente || p.cliente === S.cliente) && (!S.estado || E.est[p.id].s === S.estado) && (!S.q || llano([p.nombre, p.desc, p.cliente, p.zona, ...(p.datos || []).flat()].join(' ')).includes(llano(S.q)));
-  const cuenta = l => { const c = { caida: 0, aviso: 0, sinvig: 0, viva: 0 }; l.forEach(p => c[E.est[p.id].s]++); return c; };
+  const cuenta = l => { const c = { caida: 0, aviso: 0, sinvig: 0, abre: 0, viva: 0 }; l.forEach(p => c[E.est[p.id].s]++); return c; };
   const n = (k, u, v) => k + ' ' + (k === 1 ? u : v);
 
   function pintar() {
@@ -91,11 +91,11 @@ export async function montarMapa(raiz, datos, op = {}) {
     const hay = S.tipo || S.cliente || S.estado || S.q, vis = datos.piezas.filter(p => pasa(p)); S.vis = hay ? new Set(vis.map(p => p.id)) : null;
     const t = cuenta(datos.piezas), af = Object.values(E.est).filter(e => e.por).length;
     q('h2').textContent = S.sim ? 'Simulacro: ' + nom(S.sim) + ' no responde' : t.caida || t.aviso ? [t.caida && n(t.caida, 'fallo', 'fallos'), t.aviso && n(t.aviso, 'aviso', 'avisos')].filter(Boolean).join(' y ') : 'Todo correcto';
-    q('.m-cab p').textContent = S.sim ? (af ? `Afectaría a ${n(af, 'pieza', 'piezas')}. En tu servidor no ha pasado nada.` : 'No afectaría a ninguna otra pieza.') : `De ${datos.piezas.length} piezas, ${t.viva} van bien y ${t.sinvig} están sin vigilar.`;
+    q('.m-cab p').textContent = S.sim ? (af ? `Afectaría a ${n(af, 'pieza', 'piezas')}. En tu servidor no ha pasado nada.` : 'No afectaría a ninguna otra pieza.') : `De ${datos.piezas.length} piezas, ${t.viva} van bien${t.abre ? `, ${t.abre} solo contestan` : ''} y ${t.sinvig} están sin vigilar.`;
     const b = q('.m-bola'); b.style.setProperty('--c', `var(--${t.caida ? 'caida' : t.aviso ? 'aviso' : 'viva'})`); b.classList.toggle('quieta', !!t.caida);
     q('[data-fin]').hidden = !S.sim; q('[data-limpiar]').hidden = !hay;
     q('.m-tipos').innerHTML = datos.tipos.map(x => { const l = datos.piezas.filter(p => p.tipos.includes(x.id) && pasa(p, true)), c = cuenta(l);
-      return `<button data-tipo="${esc(x.id)}" aria-pressed="${S.tipo === x.id}"><b>${l.length}</b> ${esc(x.nombre)}<span class="m-barra">${Object.entries(c).filter(([, v]) => v).map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</span><small>${[c.caida && n(c.caida, 'fallo', 'fallos'), c.aviso && n(c.aviso, 'aviso', 'avisos'), c.sinvig && c.sinvig + ' sin vigilar'].filter(Boolean).join(', ') || (l.length ? 'todo bien' : 'ninguno')}</small></button>`; }).join('');
+      return `<button data-tipo="${esc(x.id)}" aria-pressed="${S.tipo === x.id}"><b>${l.length}</b> ${esc(x.nombre)}<span class="m-barra">${Object.entries(c).filter(([, v]) => v).map(([k, v]) => `<i class="${k}" style="flex:${v}"></i>`).join('')}</span><small>${[c.caida && n(c.caida, 'fallo', 'fallos'), c.aviso && n(c.aviso, 'aviso', 'avisos'), c.abre && n(c.abre, 'solo contesta', 'solo contestan'), c.sinvig && c.sinvig + ' sin vigilar'].filter(Boolean).join(', ') || (l.length ? 'todo bien' : 'ninguno')}</small></button>`; }).join('');
     raiz.querySelectorAll('[data-pl]').forEach(x => x.setAttribute('aria-pressed', x.dataset.pl === (S.pl || '')));
     raiz.querySelectorAll('[data-vista]').forEach(x => x.setAttribute('aria-pressed', x.dataset.vista === S.vista));
     q('.m-esc').hidden = !!S.vista; q('.m-tabla').hidden = !S.vista;
@@ -236,7 +236,7 @@ async function montarEscena(caja, datos, ver, elegir, op) {
       for (const b of l.bolas) { b.visible = l.vivo && !quieto.matches; b.material.color.copy(mal ? C.caida : C.zona); } }
     if (plAntes !== S.pl) { const primera = plAntes === undefined; plAntes = S.pl; zoom = 1; meta = { dir: (S.pl ? new T.Vector3(0, 1.3, 1) : new T.Vector3(.1, .78, 1)).normalize() }; encuadrar(primera); }
     caraByte(); sucio = true; }
-  function colores() { for (const k of ['viva', 'aviso', 'caida', 'sinvig', 'escena', 'losa', 'zona', 'linea', 'ficha']) C[k] = css(k); mundo.background = C.escena; aplicar(); }
+  function colores() { for (const k of ['viva', 'aviso', 'caida', 'abre', 'sinvig', 'escena', 'losa', 'zona', 'linea', 'ficha']) C[k] = css(k); mundo.background = C.escena; aplicar(); }
   function nombres() { const puestos = [], { S } = ver();
     const poner = (el, p, op, si, arr) => { v.copy(p).project(cam); const an = el.offsetWidth, al = el.offsetHeight, x = (v.x + 1) / 2 * W - (arr ? 0 : an / 2), y = (1 - v.y) / 2 * H - (arr ? al : 0), r = [x - 3, y, x + an + 3, y + al];
       const ok = si && x > 2 && x + an < W - 2 && y > 0 && y + al < H && !puestos.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]); el.style.visibility = ok ? 'visible' : 'hidden'; if (ok) { puestos.push(r); el.style.transform = `translate(${x}px,${y}px)`; el.style.opacity = op; } };
@@ -245,7 +245,7 @@ async function montarEscena(caja, datos, ver, elegir, op) {
   function mover(t, dt) { const { S } = ver();
     if (meta) { const k = 1 - Math.exp(-dt * 6); cam.position.lerp(meta.pos, k); ctl.target.lerp(meta.foco, k); if (cam.position.distanceTo(meta.pos) < .03) meta = null; }
     ctl.update(dt);
-    for (const f of F) { const late = (f.s === 'viva' || f.s === 'aviso') && !quieto.matches, k = (t / 3.4 + f.f) % 1; f.golpe = Math.max(0, f.golpe - dt * 1.6);
+    for (const f of F) { const late = f.s !== 'sinvig' && f.s !== 'caida' && !quieto.matches, k = (t / 3.4 + f.f) % 1; f.golpe = Math.max(0, f.golpe - dt * 1.6);
       f.onda.visible = late && f.op > .3 || f.s === 'caida'; f.onda.scale.setScalar(f.s === 'caida' ? 1.22 : 1 + k * .42 + f.golpe * .2); f.onda.material.opacity = f.op * (f.s === 'caida' ? 1 : (1 - k) ** 1.5 * .85);
       f.alza.position.y = late ? .1 * Math.exp(-k * 9) * Math.sin(Math.min(1, k * 12) * Math.PI / 2) + Math.sin(f.golpe * Math.PI) * .22 : f.s === 'caida' ? -.06 : 0; f.alza.rotation.z = f.s === 'caida' ? -.13 : 0; f.alza.rotation.x = f.s === 'caida' ? .08 : 0; }
     for (const l of L) if (l.vivo) for (const b of l.bolas) l.cu.getPoint(1 - ((t * .45 + b.userData.d) % 1), b.position);
