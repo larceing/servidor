@@ -66,7 +66,7 @@ programa (Claude) ──► /ajustes/api/v1/ con una clave ──► lo mismo qu
   `servidor`), rehace las entradas y **se actualiza solo** cuando llega a `main` un
   commit con las pruebas de GitHub en verde.
 - **Mapa** (`mapa.py`, un hilo del agente): cada minuto mira cómo está todo, sin tocar nada, y lo deja en
-  `estado/mapa.json` para la pestaña «Mapa» de la portada (solo IT, por ahora solo en DEV). Una app nueva sale
+  `estado/mapa.json` para la pestaña «Mapa» de la portada (solo IT, en DEV y en PRO). Una app nueva sale
   sola en cuanto se despliega. Ver «El mapa del servidor» en el [README](../README.md).
 - **Keycloak**: un solo realm (`general`) para todo. Los grupos y, si hace falta, los
   clientes de cada app los crea el servidor al darla de alta.

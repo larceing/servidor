@@ -19,6 +19,8 @@ import json
 import os
 import re
 import secrets
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -125,6 +127,17 @@ async def ajustes_generales_fuera_del_cliente(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def cabeceras_de_seguridad(request: Request, call_next):
+    """Ninguna otra web puede meter el panel en un marco, ni saber desde dónde se sale."""
+    r = await call_next(request)
+    r.headers.setdefault("X-Content-Type-Options", "nosniff")
+    r.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    r.headers.setdefault("Referrer-Policy", "same-origin")
+    r.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'; base-uri 'self'")
+    return r
+
+
 def solo_it_host(request: Request) -> str:
     """El host si es uno de «Solo IT» (su login vuelve a él, no a PRO)."""
     host = request.headers.get("host", "").split(":")[0].lower()
@@ -223,7 +236,68 @@ def canjear_codigo(code: str, redirect_uri: str, cliente: tuple = ()) -> dict:
     if not datos.get("preferred_username"):
         return {}
     return {"usuario": datos["preferred_username"], "grupos": normalizar(datos.get("groups")),
-            "id_token": tok.get("id_token") or ""}
+            "id_token": tok.get("id_token") or "", "refresco": tok.get("refresh_token") or ""}
+
+
+# Para lo que enseña la infraestructura entera (el mapa) no basta con la sesión de 12 h: el permiso
+# se vuelve a preguntar a Keycloak. Va en memoria y no en la cookie; al reiniciar el panel, se entra
+# otra vez (Keycloak no pide la contraseña si su sesión sigue abierta).
+REVISAR = 15 * 60          # cada cuánto se vuelve a preguntar
+SIN_KEYCLOAK = 60 * 60     # si Keycloak no contesta, lo último que dijo vale como mucho esto
+_vivas: dict = {}          # sid -> {usuario, host, cliente, refresco, visto, desde, cerrojo}
+
+
+def _host(request: Request) -> str:
+    return request.headers.get("host", "").split(":")[0].lower()
+
+
+def recordar(request: Request, datos: dict) -> str:
+    t = time.time()
+    for k in [k for k, v in list(_vivas.items()) if t - v["desde"] > 12 * 3600]:
+        _vivas.pop(k, None)
+    sid = secrets.token_urlsafe(24)
+    _vivas[sid] = {"usuario": datos["usuario"], "host": _host(request), "cliente": cliente_de(request),
+                   "refresco": datos.get("refresco", ""), "visto": t, "desde": t, "cerrojo": threading.Lock()}
+    return sid
+
+
+def renovar(v: dict) -> list | None:
+    """Los grupos de ahora mismo, o None si Keycloak ya no acepta la sesión. httpx.HTTPError si no contesta."""
+    if not v["refresco"]:
+        return None
+    r = httpx.post(_kc("/protocol/openid-connect/token"), timeout=10, data={
+        "grant_type": "refresh_token", "refresh_token": v["refresco"], "client_id": v["cliente"][0], "client_secret": v["cliente"][1]})
+    if r.status_code >= 500:
+        raise httpx.HTTPError(f"Keycloak responde {r.status_code}")
+    if r.status_code != 200:
+        return None
+    tok = r.json()
+    v["refresco"] = tok.get("refresh_token") or v["refresco"]
+    u = httpx.get(_kc("/protocol/openid-connect/userinfo"), timeout=10, headers={"Authorization": f"Bearer {tok['access_token']}"})
+    if u.status_code >= 500:
+        raise httpx.HTTPError(f"Keycloak responde {u.status_code}")
+    datos = u.json() if u.status_code == 200 else {}
+    return normalizar(datos.get("groups")) if datos.get("preferred_username") == v["usuario"] else None
+
+
+def sigue_siendo_it(request: Request) -> bool:
+    """True si Keycloak ha dicho hace poco que esta persona es de IT."""
+    sid = request.session.get("sid", "")
+    v = _vivas.get(sid)
+    if not v or v["host"] != _host(request) or v["usuario"] != usuario(request) or time.time() - v["desde"] > 12 * 3600:
+        return False
+    with v["cerrojo"]:
+        if time.time() - v["visto"] < REVISAR:
+            return _vivas.get(sid) is v
+        try:
+            gs = renovar(v)
+        except (httpx.HTTPError, ValueError, KeyError):
+            return time.time() - v["visto"] < SIN_KEYCLOAK
+        if gs is None or env("GRUPO_IT", "IT").strip("/") not in gs:
+            _vivas.pop(sid, None)
+            return False
+        v["visto"] = time.time()
+        return True
 
 
 @app.get("/ajustes/entrar/vuelta")
@@ -238,7 +312,7 @@ def vuelta(request: Request, code: str = "", state: str = ""):
                         status_code=400, media_type="text/plain; charset=utf-8")
     request.session.clear()
     request.session.update({"usuario": datos["usuario"], "grupos": datos["grupos"],
-                            "csrf": secrets.token_urlsafe(24),
+                            "csrf": secrets.token_urlsafe(24), "sid": recordar(request, datos),
                             # sin el id_token Keycloak pregunta al salir; si es enorme no cabe en la cookie
                             "id_token": datos["id_token"] if len(datos["id_token"]) < 1800 else ""})
     return RedirectResponse(login.get("next") or "/", status_code=303)
@@ -247,6 +321,7 @@ def vuelta(request: Request, code: str = "", state: str = ""):
 @app.get("/ajustes/salir")
 def salir(request: Request):
     id_token = request.session.get("id_token", "")
+    _vivas.pop(request.session.get("sid", ""), None)
     request.session.clear()
     p = principal_de(request)
     vuelta = f"{base_de(request)}/" if en_dominio_de(request) or not p else f"{base_de(request)}/{p['ruta']}/"
@@ -355,6 +430,8 @@ def portada(request: Request):
         "version": env("VERSION", "local"), "mapa": _ve_mapa(request),
         "ajustes": enlace_ajustes(p)})
     r.headers["Cache-Control"] = "no-store"
+    # la portada solo puede pedir y mandar datos a su propia dirección
+    r.headers["Content-Security-Policy"] = "connect-src 'self' blob: data:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
     return r
 
 
@@ -374,14 +451,16 @@ def estatico(ruta: str, fichero: str):
                     headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
 
-# ── el mapa del servidor (solo IT; por ahora solo en DEV) ─────────────────────
+# ── el mapa del servidor (solo IT) ────────────────────────────────────────────
 
-MAPA_EN = ("dev",)
+MAPA_EN = ("dev", "pro")
 MAPA_TIPOS = {"js": "text/javascript", "css": "text/css", "glb": "model/gltf-binary"}
 
 
 def _ve_mapa(request: Request) -> bool:
-    return es_it(request) and entorno_de(request) in MAPA_EN and not principal_de(request)
+    """IT, y solo en la dirección del propio entorno: ni en la de un cliente ni en otra."""
+    ent = entorno_de(request)
+    return es_it(request) and ent in MAPA_EN and _host(request) == dominio(ent) and not principal_de(request)
 
 
 @app.get("/ajustes/mapa/datos.json")
@@ -389,6 +468,8 @@ def mapa_datos(request: Request):
     """Lo que escribe mapa.py cada minuto. Si el dato es viejo, nada sale como «bien»."""
     if not _ve_mapa(request):
         return Response(status_code=404)
+    if not sigue_siendo_it(request):
+        return JSONResponse({"error": "Hay que volver a comprobar tu permiso."}, status_code=401, headers={"Cache-Control": "no-store"})
     try:
         datos = json.loads((_dir("ESTADO_DIR", "/estado") / "mapa.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

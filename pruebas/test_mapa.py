@@ -57,6 +57,11 @@ class Montar(Base):
             d = m.latido() if latido else m.montar()
         return d, {p["id"]: p for p in d["piezas"]}, {(x["de"], x["a"]): x for x in d["conexiones"]}
 
+    def test_los_ficheros_no_los_lee_cualquiera(self):
+        self.montar(latido=True)
+        for f, modo in (("mapa.json", 0o640), ("mapa_historia.json", 0o600)):
+            self.assertEqual((S.DIR / "estado" / f).stat().st_mode & 0o777, modo, f)
+
     def test_piezas_y_estados(self):
         d, p, _ = self.montar()
         self.assertEqual((p["a:inventario@dev"]["planta"], p["a:inventario@dev"]["s"], p["a:inventario@dev"]["version"]), ("dev", "viva", "abc1234"))
