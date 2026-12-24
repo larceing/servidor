@@ -106,6 +106,54 @@ class Memoria(Base):
                     S._acc_desplegar({"id": "inventario", "entorno": "dev", "version": "sha-abc1234", "memoria_mb": malo})
         dep.assert_not_called()
 
+class RedPrivada(Base):
+    """La app entra también en la red de su base de datos."""
+
+    def setUp(self):
+        super().setUp()
+        self.alta()
+        self.d = self.dir / "apps" / "inventario" / "dev"
+        self.d.mkdir(parents=True)
+        (self.d / ".env").write_text("IMAGEN=ghcr.io/yo/inventario\nVERSION=sha-abc1234\n")
+        S._compose_app(S.registro()["inventario"]["manifiesto"], "dev", "inventario", "inventario-dev")
+        self.antes = self.compose()
+
+    def compose(self):
+        return (self.d / "docker-compose.yml").read_text()
+
+    def red(self, red, responde=True, existe=0, dca=None):
+        hecho = mock.Mock(returncode=existe)
+        with mock.patch.object(S.subprocess, "run", return_value=hecho), mock.patch.object(S, "_dca", side_effect=dca) as d, \
+                mock.patch.object(S, "app_responde", return_value=responde), mock.patch.object(S.time, "sleep"), mock.patch.object(S, "log"):
+            S.red_privada("inventario", "dev", red)
+        return d
+
+    def test_poner_conservar_y_quitar(self):
+        self.assertNotIn("privada", self.antes)
+        self.red("bd_interna").assert_called_once_with("inventario", "dev", "up", "-d")
+        self.assertIn("      privada: {}\nvolumes:", self.compose())
+        self.assertIn("  privada:\n    name: bd_interna\n    external: true\n", self.compose())
+        S._compose_app(S.registro()["inventario"]["manifiesto"], "dev", "inventario", "inventario-dev")   # otro despliegue
+        self.assertIn("bd_interna", self.compose())
+        self.assertEqual(S.leer_env(self.d / ".env")["VERSION"], "sha-abc1234")
+        self.red("quitar")
+        self.assertEqual(self.compose(), self.antes)
+
+    def test_si_algo_va_mal_queda_como_estaba(self):
+        with self.assertRaises(S.Error):
+            self.red("bd_interna", responde=False)
+        self.assertEqual(self.compose(), self.antes)
+        with self.assertRaises(S.Error):
+            self.red("bd_interna", dca=[S.Error("x"), ""])
+        self.assertEqual(self.compose(), self.antes)
+
+    def test_lo_que_no_vale(self):
+        for red, existe in (("mal nombre", 0), ("proxy_default", 0), ("no-existe", 1), ("--x", 0)):
+            with self.assertRaises(S.Error):
+                self.red(red, existe=existe)
+        self.assertEqual(self.compose(), self.antes)
+
+
 class TambienResponde(Base):
     """Una app que toma la dirección de una instalación anterior (p. ej. tareas-dev) en un entorno."""
 

@@ -27,6 +27,7 @@ Corre en el servidor como root:
   servidor copias poner|quitar|hacer ID ENT   (hacer: una ahora; para la app unos segundos)
   servidor copias destino         donde se guardan tambien fuera del servidor (lo pregunta)
   servidor copias abrir FICHERO CLAVE CARPETA   descifra una copia en una carpeta nueva
+  servidor red ID ENT RED|quitar  mete la app tambien en una red privada (la de su base de datos)
 
 Todo vive en /opt/apps/servidor (SERVIDOR_DIR):
   servidor.env        configuracion (dominios, Keycloak, red...), la escribe instalar
@@ -1769,6 +1770,9 @@ def _dir_app(ruta: str, ent: str) -> Path:
 def _compose_app(m: dict, ent: str, ida: str, contenedor: str, tambien: str = "") -> None:
     d = _dir_app(ida, ent)
     nombres = ", ".join([contenedor] + ([tambien] if tambien and tambien != contenedor else []))
+    privada = leer_env(d / ".env").get("RED_PRIVADA", "")   # la pone `servidor red`; se queda al desplegar
+    en_privada = "      privada: {}\n" if privada else ""
+    la_privada = f"  privada:\n    name: {privada}\n    external: true\n" if privada else ""
     escribir(d / "docker-compose.yml", f"""# {m['nombre']} en {ent.upper()} (lo escribe servidor.py)
 services:
   app:
@@ -1783,13 +1787,13 @@ services:
     networks:
       proxy:
         aliases: [{nombres}]
-volumes:
+{en_privada}volumes:
   datos:
 networks:
   proxy:
     name: {cfg()['RED_PROXY']}
     external: true
-""")
+{la_privada}""")
 
 
 def _dca(ruta: str, ent: str, *args) -> str:
@@ -2049,6 +2053,45 @@ def desplegar_app(ida: str, ent: str, version: str, origen: str = "panel") -> No
         _dca(ida, ent, "up", "-d", "--remove-orphans")
         raise Error(f"la versión {version} de {ruta} {motivo}: sigue {actual}")
     raise Error(f"la versión {version} de {ruta} {motivo}")
+
+
+def red_privada(ida: str, ent: str, red: str) -> None:
+    """Mete la app en la red de su base de datos, para que esa base no tenga que estar en la que
+    comparten todas. No cambia de version. Si la app deja de responder, vuelve a como estaba."""
+    datos = registro().get(ida)
+    if not datos or datos["manifiesto"]["despliegue"]["tipo"] != "servidor":
+        raise Error(f"'{ida}' no es una app que despliegue el servidor")
+    if ent not in ENTORNOS:
+        raise Error("entorno: dev o pro")
+    red = "" if red == "quitar" else red
+    if red and (not CONTENEDOR.match(red) or red == cfg()["RED_PROXY"]):
+        raise Error(f"red no válida: '{red}'")
+    d = _dir_app(ida, ent)
+    antes = leer_env(d / ".env")
+    if not antes.get("VERSION"):
+        raise Error(f"{ida} no está desplegada en {ent}")
+    if red and subprocess.run(["docker", "network", "inspect", red], capture_output=True).returncode != 0:
+        raise Error(f"no existe la red Docker '{red}'")
+    m, reg = datos["manifiesto"], registro()
+
+    def poner(r: str) -> bool:
+        poner_env(d / ".env", {"RED_PRIVADA": r})
+        _compose_app(m, ent, ida, contenedor_en(datos, ent), (datos.get("tambien") or {}).get(ent, ""))
+        _dca(ida, ent, "up", "-d")
+        for _ in range(ESPERA_SALUD // 5):
+            if app_responde(m, ent, en_su_dominio(reg, datos, ent) or "", camino(reg, datos, ent)):
+                return True
+            time.sleep(5)
+        return False
+
+    try:
+        bien, motivo = poner(red), "no responde"
+    except Error as e:
+        bien, motivo = False, str(e)
+    if not bien:
+        poner(antes.get("RED_PRIVADA", ""))
+        raise Error(f"{ida} {ent}: {motivo}; la dejo como estaba")
+    log(f"{ida} {ent}: " + (f"también en la red {red}" if red else "sin red privada"))
 
 
 # ── lo que pide el panel ─────────────────────────────────────────────────────
@@ -3484,6 +3527,8 @@ def main(argv: list[str]) -> None:
             escaneos(resto[0] if resto else "")
         elif orden == "copias":
             copias(resto)
+        elif orden == "red" and len(resto) == 3:
+            red_privada(*resto)
         elif orden == "peticiones":
             print(procesar_peticiones())
         else:
